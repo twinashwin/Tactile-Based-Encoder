@@ -1,43 +1,25 @@
 """Fine-tune DINOv2 on gel imprints instead of probing it frozen.
 
-WHY THIS EXISTS
----------------
-Every result in this project so far comes from a FROZEN encoder: DINOv2's weights
-have never seen a gel image. Thirteen ideas were tested on top of those frozen
-features and the pattern was consistent -- anything applied after the encoder
-returned roughly zero, three independent hand-crafted descriptor sets all
-plateaued near 0.33, and the representation tweaks that did work were worth about
-a point each.
+Up to now everything used a frozen DINOv2 that had never seen a gel image.
+Tricks on top of the frozen features (new heads, hand-crafted descriptors)
+gained a point at most. The published numbers we compare against (TaCo-L 75.1%,
+ViTaPEs 80.1%) come from fine-tuned or tactile-pretrained encoders, so this
+script tries fine-tuning.
 
-Meanwhile the published numbers being chased are fine-tuned: TaCo-L 75.1%,
-ViTaPEs 80.1%. UniTouch's 61.3% is a probe, but over an encoder that was
-pretrained on tactile data. Nobody reaches those numbers with a frozen
-photograph encoder, and that is the one lever this project has never pulled.
+Runs on CUDA or DirectML, else CPU. On an RX 6750 XT with DirectML a batch of 8
+takes ~1.46 s (5.5 img/s), so 10 epochs is about 3 hours. Backward passes are
+much slower than inference on DirectML (51.9 img/s forward).
 
-HARDWARE
---------
-Runs on DirectML (AMD) or CUDA, falling back to CPU. On an RX 6750 XT via
-DirectML a training step costs ~1.46 s for a batch of 8, i.e. 5.5 img/s --
-about 3 hours for 6,143 presses x 10 epochs. Note that DirectML's backward
-kernels are far slower relative to its forward pass (51.9 img/s inference), so
-this is roughly 4x slower than the inference speedup would suggest.
+Splits are session-grouped like everywhere else. By default only one outer fold
+runs, since all five take ~12 hours. That's enough to see whether fine-tuning
+helps but isn't comparable to the nested-CV numbers; use --folds 5 for those.
 
-PROTOCOL
---------
-Session-grouped splits, exactly as everywhere else in this project: no recording
-session ever appears in both train and test. Default is ONE held-out fold, not
-the full 5-fold nest, because five folds would be ~12 hours; the single fold is
-for deciding whether unfreezing helps at all, and is NOT comparable to the
-nested-CV headline. Use --folds 5 for the real number once it looks worth it.
-
-ONE FRAME PER PRESS. The frozen pipeline pools nine frames, which is worth real
-accuracy, so fine-tuning starts at a handicap and has to beat that before any
-gain is genuine. Clearing ~0.65 on single frames would be strong evidence the
-nine-frame version is worth a GPU with proper CUDA.
+Training uses one frame per press (the frozen pipeline pools nine), so this
+starts at a disadvantage.
 
 Usage:
     python finetune_dino.py --epochs 10 --batch 8
-    python finetune_dino.py --folds 5 --epochs 12        # the real run
+    python finetune_dino.py --folds 5 --epochs 12        # all five folds
 """
 
 import argparse
@@ -60,24 +42,20 @@ from common import CLASS_NAMES, select_rows
 from nested_cv import EXCLUDE, OUTER_FOLDS, SEED
 
 IMAGENET_STATS = ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
-# measured over Touch and Go gel frames by src/frame_stats.py -- the gel is lit by
-# three fixed coloured LEDs, so its colour distribution is nothing like ImageNet's
+# From frame_stats.py. The gel is lit by three coloured LEDs, so its colours look
+# nothing like ImageNet's.
 GELSIGHT_STATS = ([0.5438, 0.5149, 0.5478], [0.1448, 0.1172, 0.1349])
-# std is ~60% of ImageNet's: the gel is a low-contrast surface, so ImageNet
-# normalisation squashes every frame below the range the encoder expects
+# The std is ~60% of ImageNet's, so ImageNet normalisation leaves gel frames
+# with too little contrast.
 
 
 class PhotometricHFlip:
-    """Mirror the image AND remap colour channels to keep the lighting physical.
+    """Horizontal flip that also swaps two colour channels.
 
-    A GelSight encodes surface slope as the ratio of three coloured LEDs placed at
-    fixed angles. Mirroring the pixels mirrors the geometry but leaves the implied
-    light directions untouched, which produces a frame no real sensor could
-    output: the standard RandomHorizontalFlip is a physically invalid augmentation
-    here. Reflecting the LED triangle maps two of its vertices onto each other, so
-    the geometric flip has to be paired with swapping the two corresponding
-    channels. Which pair depends on the sensor's actual LED layout, so `swap` is a
-    parameter to be determined empirically rather than assumed.
+    GelSight colour encodes slope via three LEDs at fixed angles. A plain mirror
+    flips the geometry but not the lights, giving a frame no sensor could
+    produce. Mirroring the LED layout swaps two of the LEDs, so we swap the
+    matching channels too. Which two depends on the sensor, hence `swap`.
     """
 
     def __init__(self, swap=(0, 2), p=0.5):
@@ -94,13 +72,11 @@ class PhotometricHFlip:
 
 
 def build_transforms(size: int, norm: str, flip: str):
-    """DINOv2 was trained at 224 on photographs resized from a short side of 256.
+    """Train/eval transforms at a given crop size.
 
-    Gel frames are 640x480, so the default pipeline downsamples ~2.9x and then
-    crops the edges away -- discarding exactly the high-frequency detail that
-    distinguishes one texture from another. Keeping the 8:7 resize-to-crop ratio
-    lets --size scale the whole pipeline; patch count grows as (size/14)^2, so 448
-    costs 4x the compute of 224.
+    DINOv2 expects 224 crops from a 256 resize. Gel frames are 640x480, so that
+    throws away a lot of fine texture. The 8:7 resize-to-crop ratio is kept so
+    --size can scale everything; 448 costs about 4x the compute of 224.
     """
     mean, std = GELSIGHT_STATS if norm == "gelsight" else IMAGENET_STATS
     nm = transforms.Normalize(mean, std)
@@ -108,8 +84,8 @@ def build_transforms(size: int, norm: str, flip: str):
 
     geo = [transforms.Resize(resize),
            transforms.RandomResizedCrop(size, scale=(0.7, 1.0), ratio=(0.9, 1.1))]
-    # a gel imprint has no canonical up, and a vertical flip keeps each LED on its
-    # own side of the mirror axis far more often than a horizontal one does
+    # Imprints have no "up". Vertical flips are also kinder to the LED layout
+    # than horizontal ones.
     post = [transforms.RandomVerticalFlip()]
     if flip == "plain":
         post.insert(0, transforms.RandomHorizontalFlip())
@@ -131,19 +107,16 @@ def build_transforms(size: int, norm: str, flip: str):
 TRAIN_TF, EVAL_TF = build_transforms(224, "imagenet", "plain")
 
 
-# ch0 = background-subtracted deformation, ch1 = marker-size map (128 = unchanged).
-# The exact values matter little: the two new patch-embedding channels are
-# zero-initialised, so the model starts numerically identical to pretrained and
-# has to learn its way into using them.
-EXTRA_STATS = ([0.1151, 0.5197], [0.1869, 0.1164])   # measured over cache_extra
+# ch0 = background-subtracted deformation, ch1 = marker size (128 = unchanged).
+# Measured over cache_extra. They don't need to be exact since the new input
+# weights start at zero.
+EXTRA_STATS = ([0.1151, 0.5197], [0.1869, 0.1164])
 
 
 def build_transforms5(size: int, norm: str, flip: str):
-    """Same geometry as build_transforms, but applied to a 5-channel tensor.
+    """build_transforms for 5-channel tensors.
 
-    torchvision geometric transforms accept CHW tensors, so RGB and the two extra
-    channels are cropped and flipped together. They must stay registered to each
-    other or the marker positions stop matching the pixels they describe.
+    All five channels go through the same crop and flip so they stay aligned.
     """
     mean, std = GELSIGHT_STATS if norm == "gelsight" else IMAGENET_STATS
     nm = transforms.Normalize(list(mean) + EXTRA_STATS[0],
@@ -191,13 +164,10 @@ TRAIN_TF5, EVAL_TF5 = build_transforms5(224, "imagenet", "plain")
 
 
 def expand_patch_embed(backbone, in_ch: int):
-    """Widen DINOv2 first layer from 3 input channels to in_ch.
+    """Widen the patch embedding conv from 3 input channels to in_ch.
 
-    The patch embedding is literally Conv2d(3, 384, kernel=14, stride=14), so the
-    advisor suggestion of changing the input from 3 to 5 is exactly right. The
-    pretrained kernels are copied into the first three channels and the new ones
-    start at zero, so step 0 reproduces the pretrained model and nothing is
-    destroyed; the extra channels can only earn their way in by reducing loss.
+    The pretrained weights go in the first three channels and the new ones start
+    at zero, so the model initially behaves exactly like the pretrained one.
     """
     pe = backbone.patch_embed.proj
     if pe.in_channels == in_ch:
@@ -241,12 +211,10 @@ class Presses(Dataset):
 
 
 class Net(nn.Module):
-    """DINOv2 backbone with a linear head over CLS + mean/std of the patch tokens.
+    """DINOv2 with a linear head on CLS + mean/std of the patch tokens.
 
-    The frozen pipeline found patch statistics beat the CLS summary on gel
-    imprints, because CLS is trained to be invariant to exactly the local texture
-    that identifies a material. Keeping all three gives the head the same
-    information and lets fine-tuning decide how to weight it.
+    With frozen features the patch statistics beat CLS on gel images, so the
+    head gets all three.
     """
 
     def __init__(self, backbone, n_classes: int, d: int = 384):
@@ -284,66 +252,48 @@ def main():
     ap.add_argument("--lr-head", type=float, default=1e-3)
     ap.add_argument("--lr-backbone", type=float, default=1e-5)
     ap.add_argument("--freeze-blocks", type=int, default=0,
-                    help="freeze the first N transformer blocks; with only ~4,900 "
-                         "training presses this is a cheap guard against "
-                         "overfitting and speeds each step up")
+                    help="freeze the first N transformer blocks (less "
+                         "overfitting, faster steps)")
     ap.add_argument("--folds", type=int, default=1,
                     help="how many of the 5 grouped folds to actually run")
     ap.add_argument("--device", default="auto",
                     choices=["auto", "cuda", "directml", "cpu"])
     ap.add_argument("--out", type=Path, default=Path("../results/finetune.json"))
     ap.add_argument("--ckpt-dir", type=Path, default=Path("../results/ft_ckpt"),
-                    help="model/optimizer state is saved here after every epoch AND "
-                         "every --save-steps batches, so a run killed by a wall-clock "
-                         "limit resumes exactly where it stopped")
+                    help="checkpoints are written every epoch and every "
+                         "--save-steps batches so killed runs can resume")
     ap.add_argument("--save-steps", type=int, default=120)
     ap.add_argument("--class-weight", default="balanced",
                     choices=["balanced", "sqrt", "none"],
-                    help="How hard to upweight rare classes in the loss. "
-                         "'balanced' maximises macro-F1 but spends accuracy on "
-                         "the 55%% of presses that sit in the top three classes; "
-                         "'none' is pure accuracy; 'sqrt' is the midpoint")
+                    help="rare-class upweighting: balanced favours macro-F1, "
+                         "none favours accuracy, sqrt is in between")
     ap.add_argument("--size", type=int, default=224,
-                    help="Input resolution. 448 keeps ~4x the pixels of the "
-                         "default and costs ~4x the GPU time per epoch")
+                    help="input resolution (448 is ~4x slower than 224)")
     ap.add_argument("--norm", default="imagenet", choices=["imagenet", "gelsight"])
     ap.add_argument("--channels", type=int, default=3, choices=[3, 5],
-                    help="5 widens the patch embedding and adds the "
-                         "background-subtracted deformation and marker-size "
-                         "maps from make_extra_channels.py")
+                    help="5 adds the deformation and marker-size maps from "
+                         "make_extra_channels.py")
     ap.add_argument("--extra", type=Path, default=Path("../cache_extra"))
     ap.add_argument("--init", type=Path, default=None,
-                    help="Checkpoint from pretrain_mae.py whose 'encoder' weights "
-                         "replace the ImageNet-pretrained backbone. Loaded BEFORE "
-                         "the patch embedding is widened, since the MAE trains on "
-                         "3 channels")
+                    help="pretrain_mae.py checkpoint to load the backbone from "
+                         "(loaded before widening to 5 channels)")
     ap.add_argument("--flip", default="plain",
                     choices=["plain", "photometric", "none"],
-                    help="plain = the usual RandomHorizontalFlip, which is "
-                         "physically invalid on a gel frame; photometric pairs the "
-                         "mirror with an LED channel swap; none drops it")
+                    help="plain: RandomHorizontalFlip; photometric: flip plus "
+                         "LED channel swap; none: no horizontal flip")
     ap.add_argument("--ungrouped", action="store_true",
-                    help="Reproduce the LEAKY protocol the published Touch and Go "
-                         "numbers use: random stratified folds, sessions NOT held "
-                         "out, so near-duplicate presses from the same session sit "
-                         "on both sides. Measured for like-for-like comparison with "
-                         "prior work; never the headline. The frozen pipeline gains "
-                         "+14.11 points this way.")
+                    help="random stratified folds without holding out sessions, "
+                         "as in the published Touch and Go numbers (leaky; only "
+                         "for comparison)")
     ap.add_argument("--inner-val", type=int, default=4,
-                    help="Carve a session-grouped validation split out of the "
-                         "TRAINING data and pick the best epoch on that, so the "
-                         "outer test fold is never used for selection. 0 restores "
-                         "the old leaky behaviour of selecting on test.")
+                    help="pick the best epoch on a 1/N session-grouped slice of "
+                         "the training data; 0 selects on the test fold (leaky)")
     ap.add_argument("--select-on", default="accuracy",
                     choices=["accuracy", "macro_f1", "acc_f1"],
-                    help="Which validation score picks the best epoch. This must "
-                         "match the headline metric or we tune for one thing and "
-                         "report another")
+                    help="validation metric used to pick the best epoch")
     ap.add_argument("--max-minutes", type=float, default=0.0,
-                    help="checkpoint and exit cleanly after this long; 0 = run to "
-                         "completion. One epoch is ~15 min here, longer than the "
-                         "harness background limit, so mid-epoch checkpointing is "
-                         "what makes an unattended multi-hour run possible at all")
+                    help="checkpoint and exit after this many minutes "
+                         "(0 = no limit)")
     args = ap.parse_args()
 
     dev, kind = pick_device(args.device)
@@ -355,7 +305,7 @@ def main():
     torch.manual_seed(SEED)
 
     df = pd.read_csv(args.index)
-    sel = select_rows(df, "run")                       # midpoint = peak contact
+    sel = select_rows(df, "run")                       # middle frame of each press
     rows = pd.read_csv(args.like / "rows.csv")
     sel = sel[sel.run_id.isin(set(rows.run_id))]
     sel = sel[[Path(p).exists() for p in sel.gelsight_frame_path]]
@@ -382,9 +332,8 @@ def main():
 
     split_groups = groups
     if args.ungrouped:
-        # every press is its own group -> StratifiedGroupKFold degenerates to a
-        # stratified random split. Applied to BOTH the outer folds and the inner
-        # selection split, so the whole protocol is leaky, matching the baselines.
+        # One group per press, used for both outer and inner splits, so this
+        # matches the (leaky) published protocol.
         split_groups = np.arange(len(y))
         print("*** UNGROUPED (LEAKY) SPLIT -- sessions span train and test ***")
 
@@ -395,7 +344,7 @@ def main():
             break
         assert not (set(split_groups[tr]) & set(split_groups[te]))
         if args.inner_val:
-            # select the epoch on held-out TRAINING sessions, never on test
+            # pick the epoch on held-out training sessions, not on test
             inner = StratifiedGroupKFold(args.inner_val, shuffle=True, random_state=SEED)
             i_fit, i_sel = next(inner.split(np.zeros(len(tr)), y[tr],
                                              split_groups[tr]))
@@ -438,8 +387,7 @@ def main():
         else:
             cw = compute_class_weight("balanced", classes=np.arange(n_classes), y=y[fit])
             if args.class_weight == "sqrt":
-                # halves the exponent on the 111:1 imbalance, so Sand (n=12) is
-                # worth ~10x Synthetic Fabric instead of ~111x
+                # Sand (n=12) gets ~10x the weight of Synthetic Fabric, not ~111x
                 cw = np.sqrt(cw)
             lossf = nn.CrossEntropyLoss(
                 weight=torch.tensor(cw, dtype=torch.float32).to(dev))
@@ -484,8 +432,7 @@ def main():
         out_of_time = False
         for ep in range(start_ep, args.epochs):
             model.train()
-            # nb counts only the batches THIS invocation ran; dividing by
-            # len(tl) would under-report the loss after a resume
+            # nb only counts batches run since the last resume
             t0, seen, tot, nb = time.time(), 0, 0.0, 0
             for bi, (xb, yb) in enumerate(tl):
                 if bi < skip_steps:
@@ -513,8 +460,7 @@ def main():
                   f"(over {nb} batches)  val acc {acc:.4f}  macroF1 {f1:.4f}  "
                   f"{rate:.1f} img/s", flush=True)
             scores = {"accuracy": acc, "macro_f1": f1, "acc_f1": combo}
-            # best stores val_-prefixed keys to keep selection scores visibly
-            # distinct from the test scores added after the fold finishes
+            # val_ prefix keeps these apart from the test scores added later
             vkey = f"val_{args.select_on}"
             if best is None or scores[args.select_on] > best[vkey]:
                 best = {"epoch": ep + 1, **{f"val_{k}": v for k, v in scores.items()}}

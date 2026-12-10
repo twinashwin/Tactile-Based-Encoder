@@ -1,42 +1,23 @@
-"""Treat the GelSight as a force transducer: track its printed markers.
+"""Features from the gel's printed markers rather than its image.
 
-THE IDEA
---------
-Every analysis in this project so far has treated a gel frame as a picture and
-asked an image encoder what it depicts. That works for materials whose surface
-has texture and fails for the smooth/hard family -- Metal, Plastic, Glass, Tile,
-Paper, Rubber -- which have no texture to photograph. Those six are 22% of the
-dataset and sit at 0.13-0.40 F1.
+The image encoders do poorly on smooth, hard materials (Metal, Plastic, Glass,
+Tile, Paper, Rubber: 22% of the data, 0.13-0.40 F1) because there's little
+texture to see. Those differ more in stiffness and friction, which show up in
+how the ~100 printed markers move when the gel is pressed or dragged.
 
-What separates them is MECHANICS: stiffness, compliance, friction. A GelSight
-measures those with the ~100 black dots printed on its gel. Press it and they
-move apart and swell; drag it and they shear.
+Two kinds of feature:
+  lateral  how far each marker moved in the image (shear, spreading)
+  depth    how much each marker grew. Markers pushed toward the camera look
+           bigger, so this is a rough per-marker depth reading.
 
-TWO CHANNELS
-------------
-lateral   where each marker moved in the image plane -> shear and spreading.
-depth     how much each marker GREW. Markers nearer the camera project larger,
-          so apparent size is a per-marker height readout -- roughly a hundred
-          depth samples per frame, which is a sparse topographic map of the
-          indentation. This is the channel that should separate hard from soft,
-          because it measures normal indentation rather than shear.
+Marker size is measured against the marker's own neighbourhood, not a global
+threshold. Contact darkens the whole frame, and a global cut would make every
+marker look bigger under load.
 
-Size must be measured against a LOCAL background, never a global threshold.
-Contact darkens the whole frame, so any fixed or percentile cut makes every dark
-blob measure bigger under load -- an artifact that mimics the depth signal
-exactly. Here each marker is thresholded midway between the darkest pixel in its
-own neighbourhood and that neighbourhood's background, so uniform darkening
-cancels and only genuine growth survives.
-
-WHAT AN EARLIER VERSION GOT WRONG
-A first pass used lateral displacement alone, a +/-13 px search window and a
-fixed detection percentile. It failed: adding it to the encoder features cost
-2.3 points of accuracy and 2.7 points on the smooth family it was meant to
-rescue. Two defects contributed and are fixed here -- 18% of presses failed
-tracking and were silently filled with column medians, and the search window was
-narrower than the lattice allows, so heavy contacts could not be matched. A
-failure mask is now returned instead of imputing, and the window is widened to
-the half-pitch limit.
+A first version (lateral only, +/-13 px search, fixed threshold) made results
+worse. 18% of presses failed tracking and were quietly filled with medians, and
+the search window was too small for hard presses. This version returns a
+failure mask instead and uses a wider window.
 
 Usage:
     python marker_field.py --limit 40
@@ -55,18 +36,17 @@ from scipy import ndimage
 from common import select_pool_frames
 
 BG_REF_DIR = Path("C:/datasets/touch_and_go/bg_refs")
-PATCH = 11          # half-size of the template cut around a marker's rest position
-SEARCH = 20         # half-size of the search window; lattice pitch is ~58 px, so
-                    # going beyond ~29 would risk matching the neighbouring marker
-HALO = 16           # half-size of the window used for the local-background size read
+PATCH = 11          # template half-size around each marker
+SEARCH = 20         # search half-size; markers are ~58 px apart, so keep it under ~29
+HALO = 16           # half-size of the neighbourhood used to measure marker size
 MIN_MARKERS = 25
 
 
 def find_markers(ref: np.ndarray) -> np.ndarray:
-    """Rest positions of the printed markers.
+    """Find the markers' rest positions.
 
-    The detection percentile adapts: worn or dimly lit gels yield fewer dark
-    pixels, and a fixed cut was leaving some sessions below the usable minimum.
+    The threshold percentile adapts because a fixed one found too few markers on
+    worn or dim gels.
     """
     for pct in (12.0, 16.0, 20.0, 25.0):
         m = ref < np.percentile(ref, pct)
@@ -84,11 +64,10 @@ def find_markers(ref: np.ndarray) -> np.ndarray:
 
 
 def local_size(img: np.ndarray, y: int, x: int) -> float:
-    """Marker area at (y, x), thresholded against its own neighbourhood.
+    """Marker area at (y, x).
 
-    Immune to overall darkening: the cut sits halfway between the darkest pixel
-    in the halo and the halo's own bright background, so scaling the whole frame
-    leaves the measured area unchanged.
+    The threshold sits halfway between the darkest pixel nearby and the local
+    background, so darkening the whole frame doesn't change the result.
     """
     h, w = img.shape
     y0, y1 = max(0, y - HALO), min(h, y + HALO + 1)
@@ -104,7 +83,7 @@ def local_size(img: np.ndarray, y: int, x: int) -> float:
 
 
 def track(ref, img, pts):
-    """Lateral displacement and size ratio for every marker. NaN where unreadable."""
+    """Displacement and size ratio for each marker (NaN if it couldn't be read)."""
     h, w = ref.shape
     u = np.full((len(pts), 2), np.nan, dtype=np.float32)
     sz = np.full(len(pts), np.nan, dtype=np.float32)
@@ -125,7 +104,7 @@ def track(ref, img, pts):
         dy, dx = loc[1] - SEARCH, loc[0] - SEARCH
         u[i] = (dy, dx)
         s0 = local_size(ref, y, x)
-        s1 = local_size(img, y + dy, x + dx)       # measured where it moved TO
+        s1 = local_size(img, y + dy, x + dx)       # size at the new position
         if s0 and np.isfinite(s0) and np.isfinite(s1) and s0 > 2:
             sz[i] = s1 / s0
     return u, sz
@@ -155,12 +134,11 @@ def field_stats(pts, u, sz, resid):
         mag_std=float(mag.std()),
         radial_mean=float(radial.mean()), tang_mean=float(tang.mean()),
         shear_ratio=float(tang.mean() / max(abs(radial.mean()), 1e-3)),
-        # --- depth channel ---
+        # depth features
         size_mean=float(s.mean()), size_p90=float(np.percentile(s, 90)),
         size_std=float(s.std()),
         size_frac_grown=float((s > 1.05).mean()),
-        # how concentrated the growth is: a stiff surface indents a small patch
-        # deeply, a compliant one spreads the load
+        # stiff surfaces indent a small area deeply, soft ones spread out
         size_concentration=float(np.percentile(s, 90) / max(s.mean(), 1e-3)),
         area=area, energy=float(resid.mean()),
         area_per_disp=float(area / max(mag.mean(), 1e-3)),
@@ -209,9 +187,8 @@ def main():
     ap.add_argument("--start", type=int, default=0,
                     help="index of the first press to process")
     ap.add_argument("--count", type=int, default=0,
-                    help="how many presses to process; 0 = all remaining. Chunking "
-                         "exists because a full pass exceeds the harness background "
-                         "time limit; chunks are merged by merge_marker.py")
+                    help="how many presses to process (0 = all remaining); "
+                         "chunks are merged by merge_marker.py")
     ap.add_argument("--part", type=Path, default=None,
                     help="write a chunk here as an .npz instead of a feature dir")
     args = ap.parse_args()
@@ -277,8 +254,7 @@ def main():
     for i, rid in enumerate(want):
         if rid in feats:
             X[i], ok[i] = feats[rid], True
-    # rows that failed keep the column mean of the SUCCESSFUL rows; the mask is
-    # saved so downstream code can exclude them rather than trust a filled value
+    # failed rows get the mean of the good rows; the saved mask says which they are
     if ok.any():
         X[~ok] = np.nan_to_num(X[ok].mean(axis=0))
 

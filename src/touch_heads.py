@@ -1,29 +1,21 @@
-"""Which classifier head, and which preprocessing, is best for touch-only features?
+"""Compare classifier heads (and preprocessing) on touch-only features.
 
-The MLP was chosen by convention, not by evidence. On ~4,900 training presses of
-384-d frozen features, kernel methods and ensembles are plausible competitors --
-and the tactile literature actually uses them: TaCo-L reports 75.12% on Touch and
-Go with an SVM over frozen features, and the ResNet-ViT-SVM line of work classifies
-frozen deep features with an SVM rather than a learned head.
+The MLP head was a default, not a measured choice. With ~4,900 training presses
+of 384-d features, SVMs and tree ensembles are reasonable alternatives, and the
+tactile papers use them (TaCo-L gets 75.12% on Touch and Go with an SVM on
+frozen features).
 
-PREPROCESSING IS A HYPERPARAMETER
----------------------------------
-PCA dimensionality, whitening and class_weight are selected on the inner folds
-alongside C and gamma, never by looking at outer-fold scores. That matters here:
-exploratory runs showed PCA-whitening moving touch accuracy by ~+0.02, which is
-exactly the size of effect you can manufacture by peeking. Putting the choice in
-the inner loop makes the outer number honest by construction.
+PCA size, whitening and class_weight are tuned on the inner folds together with
+the model's own hyperparameters. In early runs PCA-whitening alone moved touch
+accuracy by about 0.02, so choosing it from outer-fold scores would have biased
+the result.
 
-The grid is staged rather than crossed -- preprocessing first at a default model
-setting, then model hyperparameters at the chosen preprocessing. A full cross of
-7 x 2 x 25 would be 350 fits per inner fold for the SVM alone. Staging is
-coordinate descent on the inner objective, which is still selection-on-train.
+To keep the grid small it is tuned in two stages: preprocessing first at a
+default model setting, then the model at that preprocessing. Crossing everything
+would be 350 SVM fits per inner fold.
 
-SELECTION METRIC
-----------------
---select-on decides BOTH what the inner folds optimise and which head is declared
-the winner, so the thing being tuned is always the thing being reported. The
-previous version selected on macro-F1 and was read for accuracy.
+--select-on is both the inner-fold objective and the metric used to pick the
+best head.
 
 Usage:
     python touch_heads.py --features ../features_dinop9 --out ../results
@@ -52,16 +44,14 @@ from common import CLASS_NAMES
 from fusion import MlpHead, predict, train_torch_head
 from nested_cv import EXCLUDE, INNER_FOLDS, OUTER_FOLDS, SEED
 
-# ---------------------------------------------------------------------------
-# Grids. STAGE A tunes preprocessing at a fixed default model setting; STAGE B
-# tunes the model at the preprocessing STAGE A chose.
-# ---------------------------------------------------------------------------
+# Stage A picks preprocessing at a default model setting; stage B then tunes the
+# model with that preprocessing fixed.
 
-# pca=None means "no projection"; whiten is meaningless then, so it is not crossed.
+# whiten does nothing without PCA, so pca=None only appears once.
 PREP = ([{"pca": None, "whiten": False}] +
         [{"pca": p, "whiten": w} for p in (64, 128, 192) for w in (True, False)])
 
-# Heads that cannot express a class prior are not crossed with class_weight.
+# These heads don't take class_weight.
 NO_CLASS_WEIGHT = {"kNN-cosine", "HistGB"}
 
 STAGE_A_DEFAULT = {
@@ -74,8 +64,8 @@ STAGE_A_DEFAULT = {
     "MLP":          {"weight_decay": 1e-4},
 }
 
-# gamma: "scale" or a float m, meaning m / n_features (resolved at fit time, since
-# n_features depends on the PCA dimensionality STAGE A picked).
+# A float gamma m means m / n_features. It's resolved at fit time because
+# n_features depends on the PCA size chosen in stage A.
 STAGE_B = {
     "Logistic":     [{"C": c} for c in (0.03, 0.3, 1.0, 3.0, 10.0)],
     "SVM-RBF":      [{"C": c, "gamma": g} for c in (1.0, 3.0, 10.0, 30.0, 100.0)
@@ -88,25 +78,21 @@ STAGE_B = {
 }
 
 HEADS = list(STAGE_B)
+
+
 def _macro_f1(a, b):
     return f1_score(a, b, average="macro", zero_division=0)
 
 
 def _acc_f1(a, b):
-    """Accuracy and macro-F1 weighted equally.
+    """Mean of accuracy and macro-F1.
 
-    These pull in opposite directions on this dataset: three classes hold 55% of
-    the presses, so accuracy is mostly "did you get Synthetic Fabric, Wood and
-    Concrete right" while macro-F1 is mostly "did you get Sand (12 presses) and
-    Gravel (35) right". Tuning for accuracy alone drove macro-F1 from 0.365 to
-    0.33; this metric refuses that trade.
+    Three classes hold 55% of the presses, so accuracy mostly tracks the big
+    classes and macro-F1 mostly tracks the tiny ones (Sand has 12 presses).
+    Tuning on accuracy alone dropped macro-F1 from 0.365 to 0.33.
 
-    A plain arithmetic mean, deliberately. The two are on different scales here
-    (~0.61 vs ~0.34), so an equal weighting on the RAW values means one point of
-    macro-F1 is worth exactly one point of accuracy -- and since macro-F1 is the
-    lower and more improvable of the two, selection leans toward the rare
-    classes. That is the intended behaviour, not a bug, but it is the reason this
-    is not the same as "maximise accuracy subject to macro-F1 not dropping".
+    Because macro-F1 is lower and easier to move, a plain average ends up
+    favouring the rare classes a little. That's intended.
     """
     return 0.5 * (accuracy_score(a, b) + _macro_f1(a, b))
 
@@ -119,17 +105,11 @@ METRICS = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Preprocessing. Fit on the training fold only, applied to everything else.
-# ---------------------------------------------------------------------------
-
 def preprocess(Xtr, others, pca=None, whiten=False, blocks=None, seed=SEED):
-    """StandardScaler -> (equalise blocks) -> optional PCA -> L2 rows.
+    """Scale, optionally PCA, then L2-normalise rows. Fit on Xtr only.
 
-    `blocks` is a list of widths when several feature directories were stacked.
-    After standardisation every dimension has unit variance, so a 1024-d block
-    would carry 1024 units of variance against a 384-d block's 384 and dominate
-    the kernel. Dividing each block by sqrt(width) equalises their contribution.
+    `blocks` holds the widths of stacked feature sets. Each block is divided by
+    sqrt(width) so a 1024-d block doesn't swamp a 384-d one after scaling.
     """
     sc = StandardScaler().fit(Xtr)
     out = [sc.transform(X).astype(np.float32) for X in [Xtr, *others]]
@@ -183,17 +163,12 @@ def fit_predict(kind, params, class_weight, Xtr, ytr, Xte, n_classes,
     return m.predict(Xte), None
 
 
-# ---------------------------------------------------------------------------
-# Nested selection. Every candidate is scored on ALL inner folds and averaged,
-# matching nested_cv.py. The previous version used next(inner.split(...)) -- a
-# single 3:1 split -- which made selection noisy enough to pick the wrong C and
-# cost roughly 0.03 accuracy on the SVM.
-# ---------------------------------------------------------------------------
-
+# Candidates are averaged over all inner folds, as in nested_cv.py. Scoring on a
+# single inner split was noisy enough to pick a bad C (about -0.03 on the SVM).
 def score_candidate(kind, prep, params, class_weight, X, y, tr, inner_splits,
                     n_classes, metric, blocks, seed):
-    """Mean inner-fold score for one candidate. Also returns a median epoch budget."""
-    if kind == "MLP":      # one thread per worker; joblib supplies the parallelism
+    """Mean inner-fold score for one candidate, plus the median best epoch."""
+    if kind == "MLP":      # joblib already runs workers in parallel
         import torch
         torch.set_num_threads(1)
     scores, epochs = [], []
@@ -215,8 +190,7 @@ def evaluate(X, y, groups, n_classes, label, metric, blocks, seed, n_jobs,
     rows = []
 
     for kind in (heads or HEADS):
-        # Each MLP worker is pinned to one torch thread (see score_candidate), so
-        # the pool must stay small enough that the processes do not thrash.
+        # MLP workers are heavier, so use fewer of them.
         jobs = min(n_jobs, 6) if kind == "MLP" else n_jobs
         cws = [None] if kind in NO_CLASS_WEIGHT else [None, "balanced"]
         pooled = np.full(len(y), -1)
@@ -231,19 +205,19 @@ def evaluate(X, y, groups, n_classes, label, metric, blocks, seed, n_jobs,
                 kind, prep, params, cw, X, y, tr, inner_splits, n_classes,
                 metric, blocks, seed)
 
-            # ---- STAGE A: preprocessing + class prior, at a default model ----
+            # stage A: preprocessing and class_weight
             grid_a = [(p, c) for p in PREP for c in cws]
             res_a = Parallel(n_jobs=jobs)(
                 run(p, STAGE_A_DEFAULT[kind], c) for p, c in grid_a)
             prep, cw = grid_a[int(np.argmax([s for s, _ in res_a]))]
 
-            # ---- STAGE B: model hyperparameters, at the chosen preprocessing --
+            # stage B: model hyperparameters
             grid_b = STAGE_B[kind]
             res_b = Parallel(n_jobs=jobs)(run(prep, p, cw) for p in grid_b)
             bi = int(np.argmax([s for s, _ in res_b]))
             params, budget = grid_b[bi], res_b[bi][1]
 
-            # ---- OUTER: refit on all outer-train, score once on the test fold -
+            # refit on the whole outer-train split and score the test fold once
             Xtr, Xte = preprocess(X[tr], [X[te]], blocks=blocks, seed=seed, **prep)
             pred, _ = fit_predict(kind, params, cw, Xtr, y[tr], Xte, n_classes,
                                   epochs=budget, seed=seed)
@@ -265,7 +239,7 @@ def evaluate(X, y, groups, n_classes, label, metric, blocks, seed, n_jobs,
 
 
 def load_touch(dirs):
-    """Stack touch features from one or more feature dirs, checking alignment."""
+    """Load and hstack touch.npy from each dir. Rows must line up."""
     labels = [np.load(d / "labels.npy") for d in dirs]
     for lab in labels[1:]:
         if not np.array_equal(lab, labels[0]):
@@ -299,12 +273,9 @@ def main() -> None:
 
     T, y_raw, groups, blocks = load_touch(args.features)
     if args.ungrouped:
-        # Give every press its own group, which collapses StratifiedGroupKFold to
-        # an ordinary stratified random split -- i.e. the LEAKY protocol the
-        # published Touch and Go numbers were measured on, where presses from the
-        # same session (often the same object, seconds apart) land on both sides
-        # of the split. Measured here purely so our number can be compared
-        # like-for-like with prior work; it is NOT the headline protocol.
+        # One group per press turns this into a plain stratified split, which is
+        # what the published Touch and Go numbers use. Presses from the same
+        # session end up on both sides, so this is only for comparing with them.
         groups = np.arange(len(y_raw))
         print("*** UNGROUPED (LEAKY) SPLIT -- sessions span train and test ***")
     keep = np.array([CLASS_NAMES[int(c)] not in EXCLUDE for c in y_raw])

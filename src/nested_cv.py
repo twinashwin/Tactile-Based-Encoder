@@ -1,39 +1,26 @@
 """Nested cross-validation over the full experiment matrix.
 
-PROTOCOL (following the Touch and Go literature)
-------------------------------------------------
-Split       Grouped by recording video/session -- what Seeing Through Touch
-            (arXiv 2604.11579) does, "ensuring no video overlap between the train
-            and test sets". Random frame-level splits leak the same press across
-            the boundary and inflate accuracy.
+Splits are grouped by recording session, as in Seeing Through Touch
+(arXiv 2604.11579), so no video appears in both train and test.
 
-Nesting     OUTER 5-fold StratifiedGroupKFold = an 80/20 train/test split, repeated
-            so every press is tested exactly once.
-            INNER 4-fold StratifiedGroupKFold *inside each outer-train fold*, used
-            only to choose hyperparameters. Every candidate is scored on all four
-            inner folds and averaged.
-            The chosen setting is then refit on the FULL outer-train fold and
-            evaluated once on the outer test fold, which nothing in selection ever
-            touched. That separation is the entire point of nesting: tuning and
-            evaluation never share data.
+Outer loop: 5-fold StratifiedGroupKFold, so every press is tested once.
+Inner loop: 4-fold StratifiedGroupKFold within each outer-train split, used
+only for hyperparameters (scores are averaged over the four folds). The winner
+is refit on the whole outer-train split and scored once on the outer test fold.
 
-Classes     18 classes: the 20 material labels minus Natural Fabric (1 press in 1
-            session, unsplittable group-wise) and minus Others, which Seeing
-            Through Touch also excludes as a catch-all with no coherent appearance.
+18 classes: Natural Fabric is dropped (one press, can't be split by session)
+and so is Others, which Seeing Through Touch also leaves out.
 
-Normalise   StandardScaler fit on the training fold only, then L2 row
-            normalisation -- the convention in linear-probe evaluation.
+Features are standardised on the training fold and L2-normalised.
 
-MODELS
-------
-  Logistic    multinomial logistic regression (L-BFGS), tuned over C
-  MLP         256->128 ReLU (torch), tuned over weight decay
-  Gated       learned per-dimension gate mixing vision and touch   [fusion only]
-  CrossAttn   2-token multi-head cross-modal attention             [fusion only]
+Models:
+  Logistic    multinomial logistic regression, tuned over C
+  MLP         256-128 ReLU (torch), tuned over weight decay
+  Gated       per-dimension gate between vision and touch   (fusion only)
+  CrossAttn   cross-attention between the two modalities    (fusion only)
 
-Torch heads early-stop on the inner validation fold; the epoch that won is carried
-to the final refit as a fixed budget, so the refit uses all outer-train data
-without ever validating on data it trained on.
+The torch heads early-stop on the inner validation fold, and the best epoch
+count is reused as a fixed budget for the final refit.
 
 Usage:
     python nested_cv.py --features ../features_dinop9 --out ../results
@@ -55,7 +42,7 @@ from fusion import (CrossAttnFusion, GatedFusion, MlpHead, predict,
                     train_torch_head)
 
 SEED = 42
-OUTER_FOLDS = 5            # 5 folds == 80/20 train/test per fold
+OUTER_FOLDS = 5            # 80/20 train/test
 INNER_FOLDS = 4
 EXCLUDE = {"Natural Fabric", "Others"}
 
@@ -70,7 +57,7 @@ TORCH_KINDS = {"MLP": MlpHead, "Gated": GatedFusion,
 
 
 def normalise(train_X, other_Xs, l2=True):
-    """Standardise on TRAIN statistics only, then L2-normalise rows."""
+    """Standardise using training-set stats, then L2-normalise rows."""
     scaler = StandardScaler().fit(train_X)
     out = [scaler.transform(X).astype(np.float32) for X in [train_X, *other_Xs]]
     if l2:
@@ -90,8 +77,8 @@ def train_one(kind, params, Xtr, ytr, d_v, n_classes, Xva=None, yva=None,
                                class_weight="balanced").fit(Xtr, ytr)
     else:
         cw = compute_class_weight("balanced", classes=np.arange(n_classes), y=ytr)
-        # MlpHead consumes the whole vector; the fusion heads split it in half,
-        # so they take the PER-MODALITY width instead.
+        # the fusion heads split the vector in half, so they get the
+        # per-modality width
         d_head = Xtr.shape[1] if kind == "MLP" else d_v
         model = TORCH_KINDS[kind](d_head, n_classes)
         return train_torch_head(model, Xtr, ytr, Xva, yva,
@@ -162,7 +149,7 @@ def main() -> None:
         for tr_idx, te_idx in outer_splits:
             assert not (set(groups[tr_idx]) & set(groups[te_idx]))
 
-            # ---------- INNER: score every candidate on all inner folds ----------
+            # inner loop: score every candidate on all inner folds
             inner = StratifiedGroupKFold(n_splits=INNER_FOLDS, shuffle=True,
                                          random_state=SEED)
             inner_splits = list(inner.split(np.zeros(len(tr_idx)), y[tr_idx],
@@ -184,7 +171,7 @@ def main() -> None:
             params = GRIDS[kind][bi]
             budget = (int(np.median(epochs_seen[bi])) if epochs_seen[bi] else None)
 
-            # ---------- OUTER: refit on ALL outer-train, score once on test ------
+            # refit on all of outer-train, score once on test
             Xtr, Xte = normalise(X[tr_idx], [X[te_idx]], l2)
             model, _, _ = train_one(kind, params, Xtr, y[tr_idx], d_v, n_classes,
                                     epochs=budget)

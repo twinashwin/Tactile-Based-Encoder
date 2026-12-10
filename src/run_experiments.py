@@ -1,32 +1,24 @@
-"""Steps 3-5 - group-aware split, then 2 models x 3 feature sets.
+"""First baseline: logistic regression and an MLP on each feature set.
 
-Classifiers are pure scikit-learn. (PyTorch is still required by
-extract_features.py for the frozen backbone - scikit-learn has no pretrained CNN -
-but nothing in this file imports it.)
+scikit-learn only; no torch in this file.
 
-Split: StratifiedGroupKFold on the grouping key. Group-aware so no group's presses
-straddle the split (the main way accuracy gets inflated on this dataset), and
-stratified so rare classes appear on both sides where the group structure allows.
+Splits use StratifiedGroupKFold so a group's presses never land on both sides.
 
   --group-by session  one group per recording (default)
-  --group-by date     one group per calendar day. Stricter: sessions recorded on
-                      the same day are usually the same place, so this partly
-                      controls for one physical surface appearing on both sides.
-
-  --folds 1  one fixed split - fast, but a point estimate with no error bar
-  --folds 5  every example tested exactly once across folds; reports mean +/- std
-             over folds AND pooled per-class metrics over all predictions
+  --group-by date     one group per day; stricter, since same-day sessions are
+                      often the same place
+  --folds 1           a single split, no error bars
+  --folds 5           full CV: mean +/- std over folds plus pooled per-class
+                      metrics
 
 Models:
-  Logistic - LogisticRegression, L-BFGS, multinomial, run to convergence.
-  MLP      - MLPClassifier, 256 -> 128, ReLU, Adam. Stepped one epoch at a time via
-             warm_start and early-stopped on the group-aware validation set,
-             because sklearn's own early_stopping splits at random and ignores
-             groups. sklearn has no dropout, so it is regularised by L2 (alpha).
+  Logistic  LogisticRegression (L-BFGS, multinomial)
+  MLP       MLPClassifier 256-128, ReLU, Adam, L2 via alpha. Trained one epoch
+            at a time with warm_start and early-stopped on our own grouped
+            validation split, because sklearn's early_stopping ignores groups.
 
-  --tune          grid-search regularisation on VALIDATION macro-F1
-  --class-weight  'balanced' reweights classes inversely to frequency, targeting
-                  macro-F1 directly under this dataset's 1338:1 imbalance
+  --tune          grid-search regularisation on validation macro-F1
+  --class-weight  'balanced' to counter the 1338:1 class imbalance
 
 Usage:
     python run_experiments.py --tune --class-weight balanced --folds 5
@@ -57,7 +49,7 @@ ALPHA_GRID = [1e-4, 1e-2, 1e-1, 1.0]
 
 
 def _fit_mlp_early_stopping(clf, Xtr, ytr, Xva, yva, args):
-    """One epoch per .fit() call via warm_start; keep the best-validation weights."""
+    """Train one epoch per fit() call and keep the best weights on validation."""
     best_f1, best, since = -1.0, None, 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", ConvergenceWarning)
@@ -91,10 +83,9 @@ def fit_logistic(Xtr, ytr, Xva, yva, args):
 
 
 def fit_mlp(Xtr, ytr, Xva, yva, args):
-    """MLPClassifier has no class_weight, so balancing is applied by resampling.
+    """Approximate class_weight='balanced' for MLPClassifier by oversampling.
 
-    Sample weights cannot be passed to MLPClassifier either, so 'balanced' is
-    approximated by duplicating rare-class rows in proportion to their weight.
+    MLPClassifier takes neither class_weight nor sample_weight.
     """
     Xfit, yfit = Xtr, ytr
     if args.class_weight == "balanced":
@@ -142,7 +133,7 @@ def iter_splits(y, groups, n_folds: int):
 
 
 def build_split(y, groups):
-    """First fold only - kept so single-split callers keep working."""
+    """Just the first fold, for the single-split code path."""
     return next(iter_splits(y, groups, 1))
 
 

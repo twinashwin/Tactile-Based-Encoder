@@ -1,54 +1,38 @@
-"""Step 2 - cache frozen-backbone embeddings for both modalities.
+"""Cache embeddings from a frozen backbone for the vision and touch streams.
 
-Protocol: a pretrained vision backbone with its classifier head removed and weights
-frozen, used purely as a fixed feature extractor. This is the "linear probing"
-setup, so results are comparable to linear-probe numbers in the literature and NOT
-to in-domain fine-tuned numbers.
-
-Vision and touch each get their own frozen instance of the same architecture.
+The backbone's head is removed and its weights frozen (a linear-probe setup), so
+numbers here compare to linear-probe results, not fine-tuned ones. Vision and
+touch each get their own copy of the backbone.
 
 --backbone
-    resnet18        512-d,  ImageNet supervised. Fast baseline. ~68 img/s on CPU.
-    resnet50       2048-d,  ImageNet supervised. ~22 img/s.
-    dinov2_vitb14   768-d,  the base DINOv2. Same family as vits14, ~4x the
-                            compute, and the largest lever left in this study.
-    dinov2_vits14   384-d,  self-supervised. Stronger local/texture structure,
-                            which is the plausible win for GelSight imprints since
-                            an ImageNet classifier is trained to discard texture
-                            that a self-supervised model keeps. ~22 img/s.
+    resnet18        512-d, ImageNet. ~68 img/s on CPU.
+    resnet50       2048-d, ImageNet. ~22 img/s.
+    dinov2_vits14   384-d, self-supervised. ~22 img/s. Keeps more texture than
+                           the ImageNet classifiers, which helps on gel images.
+    dinov2_vitb14   768-d, about 4x the compute of vits14.
 
 --frames-per-run k
-    1   the run's midpoint frame only (one embedding per press)
-    k>1 embed k evenly-spaced frames per press and MEAN-POOL them into one vector.
-        Still one row per press, so N and independence are unchanged - but each
-        row is a lower-variance estimate. Variance falls roughly as 1/k.
+    Average the embeddings of k evenly spaced frames per press (1 = middle
+    frame only). Still one row per press, just less noisy.
 
---tta   also embed the horizontal flip of every frame and average. Reduces
-        framing variance; largely complementary to frame pooling, which reduces
-        temporal variance.
+--tta
+    Also embed each frame flipped and average the two.
 
 --pool-tokens (DINOv2 only)
-    cls           the CLS summary vector, D-d. What this script used to emit.
-    patchmeanstd  mean AND std over the per-patch tokens, 2D-d. Measured +0.032
-                  accuracy over cls on a like-for-like 1-frame probe (0.4839 vs
-                  0.4518, SVM-RBF, grouped 5-fold). CLS is trained to summarise
-                  what an image depicts and to be invariant to texture; material
-                  identity from an imprint IS the texture, which is why the
-                  patch statistics carry more here.
-    patchmean     mean over patch tokens only, D-d.
-    cls_patchstd  CLS for the global view plus patch std for texture energy, 2D-d.
+    cls           CLS token, D-d.
+    patchmeanstd  mean and std of the patch tokens, 2D-d. Beat cls by 0.032 on
+                  a 1-frame probe (0.4839 vs 0.4518), presumably because CLS
+                  is built to ignore texture.
+    patchmean     mean of the patch tokens, D-d.
+    cls_patchstd  CLS plus patch std, 2D-d.
 
 --save-frames
-    also cache the UNPOOLED per-frame embeddings, so new pooling recipes (temporal
-    std, max) can be tried by pool_features.py in seconds rather than by paying
-    another full extraction pass.
+    Also save the per-frame embeddings so pool_features.py can try other
+    pooling without re-running extraction.
 
-Input geometry is deliberately NOT configurable. Resize(256)+CenterCrop(224)
-discards ~42% of a 640x480 GelSight frame, which looks like a bug, so it was
-tested: feeding the whole pad as Resize((252,336)) scored WORSE (0.4325 vs 0.4518
-cls, 0.4754 vs 0.4839 patchmeanstd). A gel imprint is a stationary texture, so the
-crop keeps a representative sample, and the wider view costs more in effective
-resolution than the extra field of view returns.
+The 256-resize/224-crop drops ~42% of each 640x480 frame. Feeding the whole
+frame at 252x336 was tested and did worse (0.4325 vs 0.4518 for cls), probably
+because the texture is fairly uniform and the crop keeps more resolution.
 
 Usage:
     python extract_features.py --index ../index.csv --out ../features_dino9 \
@@ -70,7 +54,7 @@ from torchvision.models import (ResNet18_Weights, ResNet50_Weights, resnet18,
 
 from common import select_pool_frames, select_rows
 
-# ImageNet statistics - correct for all three backbones, DINOv2 included.
+# ImageNet stats, which DINOv2 also uses.
 NORMALIZE = transforms.Normalize(mean=[0.485, 0.456, 0.406],
                                  std=[0.229, 0.224, 0.225])
 PREPROCESS = transforms.Compose([
@@ -81,29 +65,22 @@ PREPROCESS = transforms.Compose([
 ])
 
 
-BG_GAIN = float(__import__("os").environ.get("BG_GAIN", 2.0))   # residual amplification; 2.0 clips ~4% of pixels, 1.0 clips ~0.5%
+BG_GAIN = float(__import__("os").environ.get("BG_GAIN", 2.0))   # 2.0 clips ~4% of pixels, 1.0 ~0.5%
 BG_REF_DIR = Path("C:/datasets/touch_and_go/bg_refs")
-BIN_THRESH = 25.0      # residual cut for --binarize; matches segment_texture.py
+BIN_THRESH = 25.0      # same cut as segment_texture.py
 
 
 def session_references(paths: list[str], ref_dir: Path = BG_REF_DIR) -> dict:
-    """Load the per-session non-contact GelSight reference built by make_bg_refs.py.
+    """Load each session's no-contact reference frame (from make_bg_refs.py).
 
-    A GelSight image is an undeformed gel plus a deformation, and only the
-    deformation carries material information. Subtracting a reference removes the
-    constant gel colour, marker lattice and illumination so the encoder stops
-    spending capacity on them. Because the CV splits are grouped by session, that
-    nuisance is exactly the signal that cannot transfer.
+    Subtracting it removes the gel's own colour, markers and lighting, which
+    differ between sessions and so don't help across a session-grouped split.
 
-    This used to median over 40 LABELLED CONTACT frames, which was wrong: 55 of
-    126 sessions in index.csv contain exactly one material, so for 44% of the data
-    the "reference" was that class's own imprint and subtracting it deleted the
-    signal -- for some classes and not others. make_bg_refs.py instead medians over
-    frames carrying NO label, i.e. the sensor between presses, which is genuine
-    undeformed gel. See its docstring.
+    The references come from unlabelled frames between presses. An earlier
+    version used labelled contact frames, which for single-material sessions
+    meant subtracting the material itself.
 
-    Sessions with no reference file are returned absent, and FrameDataset then
-    leaves their frames unsubtracted rather than guessing.
+    Sessions without a reference are left out, and their frames are used as-is.
     """
     refs = {}
     for session in {Path(p).parent.parent.name for p in paths}:
@@ -134,9 +111,8 @@ class FrameDataset(Dataset):
                     arr = np.asarray(im, dtype=np.float32)
                     if arr.shape == ref.shape:
                         if self.binarize:
-                            # Contact / no-contact mask, replicated to 3 channels.
-                            # Everything about colour and depth is discarded; only
-                            # the SHAPE of the contact regions survives.
+                            # 0/255 contact mask on all 3 channels; only the
+                            # contact shape is left
                             d = np.abs(arr - ref).mean(axis=2)
                             m = (d > BIN_THRESH).astype(np.uint8) * 255
                             arr = np.repeat(m[:, :, None], 3, axis=2)
@@ -147,11 +123,10 @@ class FrameDataset(Dataset):
 
 
 def build_extractor(name: str, init=None) -> nn.Module:
-    """Pretrained backbone, head removed, frozen, in eval mode.
+    """Pretrained backbone with the head removed, frozen and in eval mode.
 
-    eval() is load-bearing for the ResNets: BatchNorm in train mode normalises
-    using the current batch's statistics, which would make an image's embedding
-    depend on its batch-mates.
+    eval() matters for the ResNets: in train mode BatchNorm would make each
+    embedding depend on the rest of the batch.
     """
     if name == "resnet18":
         model = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1)
@@ -165,10 +140,8 @@ def build_extractor(name: str, init=None) -> nn.Module:
         raise ValueError(f"unknown backbone {name}")
 
     if init is not None:
-        # Load a backbone fine-tuned by finetune_dino.py. Lets the frozen
-        # pipeline's 9-frame pooling, dual view and tuned head run on top of an
-        # ADAPTED encoder instead of the stock one -- the two sets of gains were
-        # never combined before, and each is worth more than the other alone.
+        # Backbone fine-tuned by finetune_dino.py, so the 9-frame pooling and
+        # other tricks here can run on the adapted encoder.
         st = torch.load(init, map_location="cpu", weights_only=False)
         sd = st.get("encoder", st)
         sd = {k[len("backbone."):]: v for k, v in sd.items()
@@ -185,10 +158,9 @@ def build_extractor(name: str, init=None) -> nn.Module:
 
 
 def forward_tokens(model, batch: torch.Tensor, mode: str) -> torch.Tensor:
-    """One forward pass, reduced to a vector per image according to `mode`.
+    """Run the model and reduce each image to one vector according to `mode`.
 
-    ResNets have no patch tokens, so only "cls" is meaningful for them; main()
-    rejects the other modes rather than silently returning the wrong thing.
+    ResNets have no patch tokens, so main() only allows "cls" for them.
     """
     if mode == "cls":
         return model(batch)
@@ -204,9 +176,10 @@ def forward_tokens(model, batch: torch.Tensor, mode: str) -> torch.Tensor:
 
 
 def pick_device(name: str):
-    """Inference here was CPU-only, which cost ~45 min per 55k-frame extraction
-    while the GPU sat idle. DirectML does ~52 img/s against ~15 on eight CPU
-    threads."""
+    """CUDA, then DirectML, then CPU.
+
+    DirectML does ~52 img/s here vs ~15 on 8 CPU threads.
+    """
     if name == "cpu":
         return torch.device("cpu"), "cpu"
     if name in ("auto", "cuda") and torch.cuda.is_available():
@@ -244,10 +217,9 @@ def embed(paths: list[str], model: nn.Module, batch_size: int, workers: int,
 
 
 def pool_by_run(emb: np.ndarray, run_ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Mean-pool embeddings within each run. Returns (pooled, run_id order).
+    """Average the embeddings of each run. Returns (pooled, run ids in order).
 
-    Uses a grouped sum rather than one boolean mask per run: masking would be
-    O(n_runs * n_frames), which at 6k runs x 56k frames is 340M comparisons.
+    Done with a grouped sum; a mask per run would be 6k x 56k comparisons.
     """
     order, inverse = np.unique(run_ids, return_inverse=True)
     sums = np.zeros((len(order), emb.shape[1]), dtype=np.float64)
@@ -269,28 +241,19 @@ def main() -> None:
                     choices=["cls", "patchmean", "patchmeanstd", "cls_patchstd"],
                     help="how to reduce a DINOv2 forward pass to one vector")
     ap.add_argument("--binarize", action="store_true",
-                    help="feed DINOv2 a CONTACT MASK instead of an image: "
-                         "|frame-reference| > threshold, 0/255, 3 channels. "
-                         "Implies --bg-subtract. Tests how much of the signal is "
-                         "carried by contact SHAPE alone, with all colour and "
-                         "depth information removed.")
+                    help="embed a binary contact mask instead of the image "
+                         "(implies --bg-subtract)")
     ap.add_argument("--save-frames", action="store_true",
-                    help="also cache UNPOOLED per-frame embeddings so new "
-                         "pooling recipes cost seconds, not another full pass")
+                    help="also save per-frame embeddings for pool_features.py")
     ap.add_argument("--embed", choices=["both", "vision", "touch"], default=None,
-                    help="which modalities to actually embed. Defaults to "
-                         "--require. Separating them lets a touch-only "
-                         "experiment keep --require both for row alignment "
-                         "without paying to re-embed vision it already has.")
+                    help="which streams to embed (default: same as --require)")
     ap.add_argument("--bg-subtract", action="store_true",
-                    help="subtract a per-session median reference from the "
-                         "GELSIGHT stream only, isolating gel deformation")
+                    help="subtract the per-session reference from the touch "
+                         "frames")
     ap.add_argument("--require", choices=["both", "vision", "touch"], default="both",
-                    help="'both' keeps only presses carrying BOTH modalities, so "
-                         "all three feature sets score identical examples")
+                    help="'both' keeps only presses that have both streams")
     ap.add_argument("--init", default=None,
-                    help="Checkpoint from finetune_dino.py whose backbone weights "
-                         "replace the pretrained ones before extraction")
+                    help="finetune_dino.py checkpoint to load the backbone from")
     ap.add_argument("--device", default="auto",
                     choices=["auto", "directml", "cuda", "cpu"])
     ap.add_argument("--batch-size", type=int, default=32)
@@ -302,7 +265,7 @@ def main() -> None:
                          f"{args.backbone} has none. Use --pool-tokens cls.")
     embed_which = args.embed or args.require
     if args.binarize:
-        args.bg_subtract = True      # the mask is defined against the reference
+        args.bg_subtract = True      # the mask needs the reference
 
     df = pd.read_csv(args.index)
     k = args.frames_per_run
@@ -350,7 +313,7 @@ def main() -> None:
             np.save(args.out / f"{modality}_frames.npy", emb)
             np.save(args.out / "frame_run_ids.npy", run_ids)
 
-    # Labels and groups follow the pooled run order, not the frame order.
+    # labels and groups follow the pooled run order
     per_run = sel.drop_duplicates("run_id").set_index("run_id").loc[order]
     np.save(args.out / "labels.npy", per_run.label.to_numpy())
     np.save(args.out / "groups.npy", per_run.video_id.to_numpy())
