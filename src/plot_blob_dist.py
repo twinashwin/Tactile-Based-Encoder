@@ -1,10 +1,7 @@
-"""Figure: contact-blob size distribution per material.
+"""Plot the contact-blob size distribution for each material.
 
-Tests the hypothesis that materials differ in the size distribution of their
-contact patches -- many small dots for sand, few large ones for gravel. Small
-multiples rather than 18 overlaid series: 18 is far past the number of
-categorical hues that stay distinguishable, and the comparison being made is
-each class against the pooled distribution, not class against class.
+One small panel per class, each against the pooled distribution, since 18
+overlaid colours would be unreadable.
 
 Usage:
     python plot_blob_dist.py --stats ../results/blob_stats.npz
@@ -22,9 +19,7 @@ from common import CLASS_NAMES
 
 import os
 
-# Deck-matched dark theme (sampled from the target Google Slides deck) or the
-# light default. Set FIGTHEME=dark to render figures that sit on the deck's
-# #161826 background instead of punching a white rectangle into it.
+# FIGTHEME=dark matches the slide deck's #161826 background; default is light.
 if os.environ.get("FIGTHEME", "light") == "dark":
     SURFACE = "#161826"
     INK = "#f3f2f6"
@@ -60,7 +55,7 @@ def main() -> None:
     gs = fig.add_gridspec(3, 6, hspace=0.52, wspace=0.28,
                           left=0.06, right=0.98, top=0.86, bottom=0.44)
 
-    # ---- small multiples: one panel per material ----
+    # one panel per material
     for i, c in enumerate(classes):
         ax = fig.add_subplot(gs[i // 6, i % 6])
         h, _ = np.histogram(ba[bl == c], bins=bins, density=True)
@@ -87,7 +82,7 @@ def main() -> None:
     fig.text(0.5, 0.395, "blob area (pixels, log scale)", fontsize=9,
              color=INK2, ha="center")
 
-    # ---- summary: class means against within-class spread ----
+    # class means vs. spread within each class
     ax = fig.add_axes([0.06, 0.13, 0.92, 0.20])
     mus, sds, names = [], [], []
     for c in classes:

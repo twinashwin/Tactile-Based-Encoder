@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
-# Per-FRAME features from the SESSION-GROUPED fine-tune, one encoder per fold.
+# Per-frame features from the session-grouped fine-tune, one encoder per fold,
+# for frame_probe_grouped.py.
 #
-# extract_frames_ft.sh built features_ftf_* from ft_ckpt_leaky10/fold0_best.pt,
-# the encoder fine-tuned on the RANDOM split. Probing those features on a
-# video-disjoint split is not leak-free: that encoder trained on presses from
-# all 124 sessions, the held-out ones included. This rebuilds the same features
-# from ft_ckpt_clean, where encoder k never saw fold k's sessions, so
-# frame_probe_grouped.py can score fold k with encoder k.
+# extract_frames_ft.sh used the random-split encoder, which had seen every
+# session, so its features can't be used on a session split. Here fold k uses
+# encoder k from ft_ckpt_clean.
 #
-# Resumable: skips any fold/view already on disk. Roughly 20 min per view at the
-# measured ~52 img/s inference rate, so about 3.5 hours for all ten.
+# Skips anything already on disk. About 20 min per view, ~3.5 h for all ten.
 set -u
 PY="C:/dev/tactile-gpu/.venv/Scripts/python.exe"
 cd "$(dirname "$0")" || exit 1

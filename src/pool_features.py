@@ -1,29 +1,14 @@
-"""Re-pool cached per-frame embeddings into a new feature directory.
+"""Pool saved per-frame embeddings (from --save-frames) into a feature dir.
 
-extract_features.py used to mean-pool the k frames of a press inside the
-extraction loop and discard the individual frames, so every new pooling idea
-cost another full 55k-frame pass (~55 min on this machine). With --save-frames
-it now caches the unpooled embeddings, and this script turns them into feature
-directories in seconds.
+Much faster than re-running extract_features.py (~55 min) to try a new pooling.
 
-WHY TEMPORAL STATISTICS
------------------------
-Mean-pooling answers "what did this press look like on average". It destroys, by
-construction, how the gel deformed DURING the press -- and that motion is not
-noise, it is compliance and stiction: how far the surface gives under load and
-whether it grips. Those are material properties. A press into foam and a press
-into stone can average out similarly while their deformation trajectories differ
-completely.
+Besides the mean, this can add the std across a press's frames, as a rough
+measure of how the gel changed during the press (softer materials should give
+more).
 
-The std over a run's frames is a cheap proxy for that trajectory. It costs one
-extra grouped pass over data already on disk.
-
-Caveat worth stating: runs have variable length (median 27 frames, min 11) and
-select_pool_frames takes k evenly spaced frames, so the sampling INTERVAL differs
-between a short press and a long one. The std is therefore not measured over a
-fixed time window, and part of its variance across presses reflects run length
-rather than material. Grouped CV keeps this honest -- run length is not
-class-constant -- but it is a real confound worth naming rather than hiding.
+Note that presses vary in length (median 27 frames, min 11) and the k frames
+are spread evenly, so the gap between sampled frames varies too. Some of the
+std is down to press length rather than material.
 
 Usage:
     python pool_features.py --frames ../features_dinop9_patch \
@@ -38,12 +23,9 @@ import numpy as np
 
 
 def grouped_moments(emb: np.ndarray, run_ids: np.ndarray):
-    """Per-run mean, std and max in one pass. Returns (mean, std, max, order).
+    """Mean, std and max per run. Returns (mean, std, max, run order).
 
-    Uses grouped sums rather than a boolean mask per run: masking would be
-    O(n_runs * n_frames), which at 6k runs x 55k frames is 340M comparisons.
-    std comes from E[x^2] - E[x]^2, clipped at 0 because that identity can go
-    slightly negative in float arithmetic when a run's frames are near-identical.
+    std is sqrt(E[x^2] - E[x]^2), clipped at 0 for rounding error.
     """
     order, inverse = np.unique(run_ids, return_inverse=True)
     n, d = len(order), emb.shape[1]
@@ -86,7 +68,7 @@ def main() -> None:
     mean, std, mx, order = grouped_moments(emb, run_ids)
     pooled = RECIPES[args.recipe](mean, std, mx)
 
-    # The row order must match the source dir's, or labels silently misalign.
+    # keep the source dir's row order so the labels still line up
     ref_order = np.load(args.frames / "labels.npy")
     if len(order) != len(ref_order):
         raise SystemExit(f"{len(order)} runs pooled but {len(ref_order)} labels")

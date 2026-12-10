@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
-# Turn the fold-0 result (0.8031 leaky) into a reportable five-fold number.
+# Run folds 1-4 on the random split to go with fold 0 (0.8031).
 #
-# WHY PER-FOLD ENCODERS
-# ---------------------
-# Each fold's encoder was fine-tuned only on that fold's training split. Using
-# one encoder for all five folds would let it score test presses it had trained
-# on, which is leakage BEYOND the published protocol and would not survive
-# review. So fold k is scored with encoder k, and features are re-extracted per
-# fold: 4 folds x 2 views x ~18 min on the GPU.
+# Each encoder was fine-tuned on its own fold's training data, so fold k has to
+# be scored with encoder k and the features extracted per fold (about 18 min
+# per view). Fold 0 (raw 0.7884, raw+bg 0.8031) is already done and skipped.
 #
-# Fold 0 is already done (raw 0.7884, raw+bg 0.8031) and is skipped.
-#
-# Reference points on this protocol:
+# For comparison on this split:
 #   UniTouch 61.3 (touch)  TaCo-L 75.12 (touch)  ViTaPEs 80.10 (vision+touch)
 #   frozen DINOv2 + full pipeline 76.58 (touch)
 set -u

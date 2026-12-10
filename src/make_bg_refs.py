@@ -1,30 +1,15 @@
-"""Build a true per-session GelSight background reference from UNLABELED frames.
+"""Build a no-contact background frame for each session.
 
-Why this file exists
---------------------
-A GelSight image is an undeformed gel plus a deformation, and only the deformation
-carries material information. Subtracting a reference removes the constant gel
-colour, marker lattice and illumination so the encoder stops spending capacity on
-them. Because the CV splits are grouped by session, session-constant nuisance is
-exactly the kind of signal that does not transfer, so removing it should help.
+Subtracting the resting gel (its colour, markers and lighting) from each frame
+leaves just the deformation, and those resting details vary by session anyway.
 
-The reference has to be NON-CONTACT, and the previous attempt was not.
-`extract_features.session_references()` medians over 40 *labelled contact* frames,
-which is only a valid reference if a session contains many materials. It does not:
-measured on index.csv, 55 of 126 sessions (44%) contain exactly ONE material and 61
-(48%) are over 90% one material. For those sessions the "background" IS that class's
-own imprint, so subtracting it deletes the signal -- for some classes and not
-others, which is a class-correlated corruption that would quietly bias every
-downstream number.
+The reference must not contain any contact. An earlier version took the median
+of labelled contact frames, but 55 of 126 sessions contain only one material,
+so for those the "background" was the material's own imprint.
 
-The fix is available for free. Only the ~9 selected frames per press were ever
-extracted as JPEGs, but gelsight.mp4 is still on disk, and 60-73% of each video's
-frames are not labelled at all -- the sensor travelling between presses. Those are
-genuine undeformed gel. We median over those.
-
-Frames labelled -1 (Inconclusive) are treated as CONTACT and excluded from the
-reference: -1 means the annotator could not identify the material, not that nothing
-was being touched.
+Instead we take the median of unlabelled frames from gelsight.mp4, when the
+sensor is between presses (60-73% of each video). Inconclusive (-1) frames
+still count as contact and are skipped.
 
 Usage:
     python make_bg_refs.py                      # all sessions, skips existing
@@ -46,7 +31,7 @@ OUT_DIR = Path(r"C:\datasets\touch_and_go\bg_refs")
 
 
 def labeled_frames(labels_path: Path) -> dict[str, set[int]]:
-    """Every frame that carries ANY label, Inconclusive included -- i.e. contact."""
+    """Frames with any label, Inconclusive included (all count as contact)."""
     df = pd.read_csv(labels_path, header=None, names=["rel_path", "label"])
     split = df["rel_path"].str.split("/", n=1, expand=True)
     out: dict[str, set[int]] = defaultdict(set)
@@ -56,11 +41,7 @@ def labeled_frames(labels_path: Path) -> dict[str, set[int]]:
 
 
 def chunked_median(stack: np.ndarray, strips: int = 6) -> np.ndarray:
-    """Median over axis 0, computed in horizontal strips.
-
-    np.median upcasts to float64 and sorts a copy, so a 128x480x640x3 uint8 stack
-    would need ~940 MB in one go. Striping keeps the peak bounded.
-    """
+    """Median over axis 0, done in horizontal strips to save memory."""
     h = stack.shape[1]
     edges = np.linspace(0, h, strips + 1).astype(int)
     return np.concatenate(
@@ -69,7 +50,7 @@ def chunked_median(stack: np.ndarray, strips: int = 6) -> np.ndarray:
 
 
 def build_reference(video: Path, contact: set[int], n_frames: int):
-    """Median of up to n_frames evenly-spaced NON-CONTACT frames. None if too few."""
+    """Median of up to n_frames evenly spaced no-contact frames, or None if too few."""
     cap = cv2.VideoCapture(str(video))
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     if total <= 0:
@@ -77,15 +58,14 @@ def build_reference(video: Path, contact: set[int], n_frames: int):
         return None, 0
 
     free = np.array([i for i in range(total) if i not in contact])
-    if len(free) < 8:                      # not enough clean gel to trust a median
+    if len(free) < 8:                      # too few to be reliable
         cap.release()
         return None, len(free)
 
     pick = set(free[np.linspace(0, len(free) - 1, min(n_frames, len(free)))
                     .astype(int)].tolist())
 
-    # One sequential pass. Seeking per frame would re-decode from the preceding
-    # keyframe each time, the same trap extract_frames.py documents.
+    # read the video in order; seeking is slow (see extract_frames.py)
     frames, idx, last = [], 0, max(pick)
     while idx <= last:
         ok, frame = cap.read()

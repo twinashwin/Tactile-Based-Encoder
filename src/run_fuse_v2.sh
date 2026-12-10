@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Re-run fusion with the corrected late-fusion weight selection, both protocols.
-# vision / touch / concat / oracle are unchanged by the fix and should reproduce
-# the earlier values exactly, which doubles as a consistency check. Only the
-# late_fusion row can move.
-# Threads are capped so this does not starve the DirectML extraction's loader,
-# the mistake that cut extraction from 64 frames/s to 6.1 earlier today.
+# Re-run fusion on both splits after fixing the late-fusion weight selection.
+# Only late_fusion should change; the other rows should match the old run.
+# Threads are capped so the extraction running alongside isn't starved.
 set -u
 export OMP_NUM_THREADS=3 MKL_NUM_THREADS=3 OPENBLAS_NUM_THREADS=3
 PY="C:/dev/tactile-gpu/.venv/Scripts/python.exe"

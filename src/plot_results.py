@@ -1,9 +1,7 @@
-"""Result figures for the deck: the accuracy ladder and the head comparison.
+"""Slide figures: the accuracy ladder and the head comparison.
 
-Numbers are hard-coded from the confirmation runs rather than recomputed, because
-they come from several separate nested-CV runs (touch_heads_confirm_*.json,
-touch_heads_cls_*.json) and the point of this file is presentation, not analysis.
-Each value is annotated with its source so it can be traced back.
+The numbers are copied in from several result files (touch_heads_confirm_*.json,
+touch_heads_cls_*.json), each noted next to its value.
 
 Usage:
     FIGTHEME=dark python plot_results.py --outdir ../results/slides
@@ -61,7 +59,7 @@ def fig_ladder(out):
     base = 0.50
     for i, (lab, v, src) in enumerate(LADDER):
         prev = base if i == 0 else vals[i - 1]
-        # the carried-over part, then the increment on top
+        # previous step's bar, then the gain on top
         ax.bar(i, prev - base, bottom=base, width=0.62, color=REF, lw=0)
         ax.bar(i, v - prev, bottom=prev, width=0.62,
                color=SERIES if i else REF, lw=0)
@@ -69,7 +67,7 @@ def fig_ladder(out):
                 color=INK, weight="bold")
         if i:
             gap = v - prev
-            # a thin increment cannot hold a label; put it beside the bar instead
+            # too thin for a label inside, so put it beside the bar
             if gap > 0.008:
                 ax.text(i, prev + gap / 2, f"+{100*gap:.2f}", ha="center",
                         va="center", fontsize=11, color=SURFACE, weight="bold")

@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# The combination that gave 0.8144 leaky, measured on the SESSION-GROUPED
-# protocol -- the number that survives a reviewer who knows about TaG-NoLeak.
+# Same setup that got 0.8144 on the random split, run on the session split.
 #
-# Grouped best so far is 0.6484 (1-frame fine-tune + 9-frame test-time
-# averaging). This instead feeds the fine-tuned encoder's 9-frame pooled
-# raw+bg features into a tuned MLP, which on the leaky protocol was worth
-# +7.46 over the 1-frame linear-head version.
+# Best session-split result so far is 0.6484 (1-frame fine-tune with 9-frame
+# test-time averaging). This uses 9-frame pooled raw+bg features and a tuned
+# MLP instead, which added 7.46 points on the random split.
 #
-# Encoders come from ft_ckpt_clean -- the GROUPED 5-fold fine-tune. Fold k is
-# scored with encoder k, so no session the encoder trained on appears in its
-# own test split. Resumable: skips any feature set already on disk.
+# Fold k uses encoder k from ft_ckpt_clean. Skips feature sets already on disk.
 set -u
 PY="C:/dev/tactile-gpu/.venv/Scripts/python.exe"
 cd "$(dirname "$0")" || exit 1

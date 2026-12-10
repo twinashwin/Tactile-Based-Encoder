@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-# Per-FRAME features from the fine-tuned encoder, for a frame-level linear probe.
-#
-# WHY: the published comparison table (STT supplementary, Table 6) reports
-# frame-level LINEAR PROBE accuracy -- a single linear layer on frozen features,
-# one decision per frame. Our 81.85% uses a tuned MLP over nine pooled frames.
-# Both differences favour us, so the leaderboard comparison measures the readout
-# as much as the encoder. These features let us report one row measured the same
-# way on both sides.
+# Per-frame features from the fine-tuned encoder, for frame_linear_probe.py.
+# The published numbers (STT supplementary, Table 6) are per-frame linear
+# probes, so ours need to be measured the same way to compare.
 set -u
 PY="C:/dev/tactile-gpu/.venv/Scripts/python.exe"
 CK="../results/ft_ckpt_leaky10/fold0_best.pt"

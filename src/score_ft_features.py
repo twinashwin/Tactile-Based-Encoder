@@ -1,24 +1,16 @@
-"""Score 9-frame pooled features from a FINE-TUNED encoder with a tuned head.
+"""Score the fine-tuned encoder's 9-frame features with the tuned head.
 
-WHY
----
-On the leaky protocol the two pipelines each win on different things and had
-never been combined:
+On the random split:
 
-    frozen DINOv2  + 9 frames + raw&bg views + tuned MLP   0.7658
-    fine-tuned DINOv2 + 1 frame + raw view + linear head   0.7138
+    frozen DINOv2, 9 frames, raw+bg views, tuned MLP       0.7658
+    fine-tuned DINOv2, 1 frame, raw view, linear head      0.7138
 
-The frozen pipeline's pooling, second view and tuned head are worth more than
-fine-tuning's adaptation -- but there is no reason to choose. This scores the
-fine-tuned encoder's features through the frozen pipeline's machinery.
+This combines them: fine-tuned features, but pooled and scored the way the
+frozen ones were.
 
-PROTOCOL HONESTY
-----------------
-The encoder was fine-tuned on leaky fold 0's training split, so it has seen
-presses that land in folds 1-4's test sets. Scoring all five folds would add
-leakage beyond the published protocol, so this reports FOLD 0 ONLY. That is
-defensible here because the measured leaky fold std is 0.0081 (against 0.0296
-grouped) -- one leaky fold is within a fifth of a point of the five-fold mean.
+The encoder was trained on fold 0's training data, which overlaps the test
+sets of folds 1-4, so only fold 0 is scored. Fold-to-fold std on the random
+split is small (0.0081), so one fold is a fair estimate.
 
 Usage:
     python score_ft_features.py --features ../features_ftl_patch ../features_ftl_bg
@@ -75,14 +67,13 @@ def main():
     ap.add_argument("--features", type=Path, nargs="+", required=True)
     ap.add_argument("--fold", type=int, default=0)
     ap.add_argument("--grouped", action="store_true",
-                    help="Session-grouped split instead of the leaky one")
+                    help="session-grouped split instead of the random one")
     ap.add_argument("--out", type=Path, default=Path("../results/ft_features.json"))
     args = ap.parse_args()
 
     X, y_raw, groups, blocks = load(args.features)
-    # touch_heads.py drops any class present in fewer than two recording
-    # sessions, which takes the set from 6,143/19 to 6,115/18. Replicate it or
-    # this number is not comparable to the 0.7658 it is meant to beat.
+    # drop classes seen in fewer than two sessions, like touch_heads.py
+    # (6,143 presses / 19 classes -> 6,115 / 18)
     keep = np.array([len(np.unique(groups[y_raw == c])) >= 2 for c in y_raw])
     dropped = sorted(set(y_raw[~keep].tolist()))
     if dropped:
@@ -100,13 +91,13 @@ def main():
     tr, te = list(cv.split(np.zeros(len(y)), y, split_groups))[args.fold]
     print(f"fold {args.fold}: train {len(tr):,} test {len(te):,}")
 
-    # pick the config on inner folds of the training split only
+    # choose settings on inner folds of the training split
     inner = StratifiedGroupKFold(4, shuffle=True, random_state=SEED)
     isplits = list(inner.split(np.zeros(len(tr)), y[tr], split_groups[tr]))
     best, best_acc = None, -1.0
     for cfg in GRID:
         accs = []
-        for i_fit, i_val in isplits[:2]:          # two inner folds is enough here
+        for i_fit, i_val in isplits[:2]:          # two inner folds to save time
             a, _ = fit_score(X[tr[i_fit]], y[tr[i_fit]],
                              X[tr[i_val]], y[tr[i_val]], cfg, blocks)
             accs.append(a)

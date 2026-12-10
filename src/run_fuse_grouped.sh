@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Fusion on the SESSION-GROUPED split, all five folds.
-# Fold k is scored with encoder k (features_ftg{k}), so no session the encoder
-# trained on appears in its own test split. Fills the two gaps the results
-# section flags: a visual-only number on the session split, and a fusion
-# number comparable to the published visuo-tactile figures.
+# Fusion on the session-grouped split, all five folds, with encoder k's
+# features (features_ftg{k}) for fold k. Gives vision-only and fusion numbers
+# for the session split.
 set -u
 PY="C:/dev/tactile-gpu/.venv/Scripts/python.exe"
 cd "$(dirname "$0")" || exit 1

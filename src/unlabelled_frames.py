@@ -1,24 +1,13 @@
-"""Stream unlabelled gel frames straight out of the session videos.
+"""Read unlabelled gel frames directly from the session videos.
 
-WHY THIS EXISTS
----------------
-Touch and Go holds 1,424,892 gelsight frames but only ~250k carry a material
-label, and the supervised pipeline uses just 6,115 of them (one per press). The
-other 1.17M frames are the only large, information-adding resource available on
-this machine -- and they cost nothing, because they already sit inside the
-per-session gelsight.mp4 files (9.5 MB each, ~1.3 GB for all 140 sessions).
-Extracting them as JPEGs would cost tens of GB we do not have; decoding them
-sequentially costs nothing and runs at hundreds of frames per second, far above
-the ~7 img/s the GPU can train at. So the decoder is never the bottleneck.
+Touch and Go has ~1.42M gelsight frames, but only ~250k are labelled and we
+train on 6,115. The rest are useful for pretraining (pretrain_mae.py). Saving
+them as JPEGs would take tens of GB, so they are decoded from gelsight.mp4 on
+the fly instead, which is much faster than the GPU can train anyway.
 
-LEAKAGE
--------
-This is the part that matters. Pretraining on a session and then testing on it
-leaks -- the encoder will have adapted to that specific gel's wear and lighting,
-which is exactly the shift the test fold is supposed to measure. So the caller
-MUST pass the sessions it is allowed to see, and `sessions_for_fold` derives that
-list from the same StratifiedGroupKFold split the supervised runs use, with an
-assertion that the held-out sessions are absent.
+Only pretrain on the training sessions of the fold you'll test on.
+`sessions_for_fold` gives you those, using the same split as the supervised
+runs.
 
 Usage:
     from unlabelled_frames import UnlabelledFrames, sessions_for_fold
@@ -41,10 +30,9 @@ DATA = Path("C:/datasets/touch_and_go/dataset")
 
 def sessions_for_fold(fold: int, index=Path("../index.csv"),
                       like=Path("../features_dinop9")):
-    """(sessions safe to pretrain on, sessions held out) for one outer fold.
+    """(train sessions, held-out sessions) for one outer fold.
 
-    Mirrors the supervised split exactly so the two stages agree on what 'unseen'
-    means.
+    Same split as the supervised runs.
     """
     from sklearn.model_selection import StratifiedGroupKFold
 
@@ -70,7 +58,7 @@ def sessions_for_fold(fold: int, index=Path("../index.csv"),
 
 
 def count_frames(sessions):
-    """Frames available per session, from the video header (no decoding)."""
+    """Frame count per session, read from the video header."""
     out = {}
     for s in sessions:
         v = DATA / s / "gelsight.mp4"
@@ -83,15 +71,12 @@ def count_frames(sessions):
 
 
 class UnlabelledFrames(IterableDataset):
-    """Sequential decode, interleaved across sessions so batches stay mixed.
+    """Iterate over frames, reading several videos at once.
 
-    Random access into an mp4 means a keyframe seek per read, which is far slower
-    than a linear pass. Instead each worker walks several videos at once and
-    round-robins between them, which keeps decoding sequential while still giving
-    the model a batch drawn from many different gels.
+    Random seeks in an mp4 are slow, so each worker reads a few videos in order
+    and takes turns between them. That way batches still mix different gels.
 
-    stride: keep every Nth frame. Consecutive frames are 0.037 s apart and nearly
-    identical, so a stride well above 1 buys diversity for free.
+    stride: keep every Nth frame (neighbouring frames are nearly identical).
     """
 
     def __init__(self, sessions, stride: int = 8, size: int = 224,

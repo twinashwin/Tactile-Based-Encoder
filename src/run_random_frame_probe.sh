@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Frame-level probe on the PRESS-LEVEL RANDOM split, 5 folds.
-# Frozen first: its features are encoder-independent and already cached, so all
-# five folds are valid with no extraction. Adapted can only do fold 0, because
-# features_ftf_* came from ft_ckpt_leaky10/fold0_best.pt alone; folds 1-4 would
-# need their own per-frame extraction.
+# Frame-level probe on the press-level random split.
+# Frozen runs all five folds (features already cached). Adapted only has
+# fold 0, since features_ftf_* were extracted with the fold-0 encoder.
 set -u
 PY="C:/dev/tactile-gpu/.venv/Scripts/python.exe"
 cd "$(dirname "$0")" || exit 1

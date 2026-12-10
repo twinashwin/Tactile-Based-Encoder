@@ -1,23 +1,8 @@
-"""Visualise the train / val / test split.
+"""Plot the train / val / test split.
 
-Three panels, because the split has three things worth seeing and they need
-different forms:
-
-  A  presses by split      - pie. Part-to-whole at a glance, 3 segments. Val and
-                             test are within 0.4 points of each other, which a pie
-                             reads poorly, so both carry direct labels; that also
-                             discharges the light-mode contrast relief rule.
-  B  sessions by split     - stacked bar. The SESSION is the unit actually being
-                             split; presses only follow. Stacked bar because
-                             part-to-whole reads precisely here.
-  C  per class             - stacked bars, one per material. The real question a
-                             split visualisation should answer: did stratification
-                             survive the grouping constraint, or did some class end
-                             up with nothing to test on?
-
-Series colours are categorical slots 1-3 of the validated reference palette,
-re-validated against THIS project's surfaces (#F3F2F6 / #131219):
-all checks pass in both modes, all-pairs.
+  A  presses per split (pie, labelled since val and test are close in size)
+  B  sessions per split (stacked bar); sessions are what actually get split
+  C  per-class stacked bars, to check every class still has test examples
 
 Usage:
     python plot_split.py --out ../results
@@ -40,7 +25,7 @@ THEME = {
     "dark":  dict(surface="#131219", ink="#ECEBF1", muted="#9C98AB",
                   grid="#2E2C39", series=["#3987e5", "#d95926", "#199e70"]),
 }
-GAP = 2.0          # surface-coloured gap between stacked segments, per mark specs
+GAP = 2.0          # gap between stacked segments
 
 
 def style(fig, axes, t):
@@ -58,7 +43,7 @@ def panel_pie(ax, data, t):
     wedges, _ = ax.pie(
         vals, radius=0.86, colors=t["series"], startangle=90, counterclock=False,
         wedgeprops=dict(width=0.42, edgecolor=t["surface"], linewidth=GAP))
-    # Direct labels: val and test differ by 0.4 points, unreadable from angle alone.
+    # val and test are too close in size to tell apart without labels
     for w, s, v in zip(wedges, SPLITS, vals):
         ang = np.deg2rad((w.theta1 + w.theta2) / 2)
         r = 1.34
@@ -95,7 +80,7 @@ def panel_classes(ax, data, t):
     names = data["names"]
     mat = np.array([data["per_class"][s] for s in SPLITS], dtype=float)  # 3 x C
     totals = mat.sum(0)
-    order = np.argsort(-totals)                    # most-supported class first
+    order = np.argsort(-totals)                    # biggest class first
     y = np.arange(len(order))
 
     left = np.zeros(len(order))
@@ -109,7 +94,7 @@ def panel_classes(ax, data, t):
     ax.set_xlabel("presses", fontsize=8.5, color=t["muted"])
     ax.xaxis.grid(True, color=t["grid"], linewidth=0.8)
     ax.set_axisbelow(True)
-    for i, idx in enumerate(order):               # total at the bar end
+    for i, idx in enumerate(order):               # total at the end of each bar
         ax.text(totals[idx] + max(totals) * 0.012, i, f"{int(totals[idx]):,}",
                 va="center", fontsize=7.5, color=t["muted"])
     ax.set_xlim(0, max(totals) * 1.09)

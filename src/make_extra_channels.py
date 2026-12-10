@@ -1,30 +1,14 @@
-"""Precompute the two non-RGB input channels for the 5-channel encoder.
+"""Precompute the two extra input channels for the 5-channel encoder.
 
-WHY
----
-The advisor's suggestion: instead of handing DINOv2 a 3-channel RGB frame, widen
-its patch embedding to 5 channels and supply physically meaningful extras
-alongside the colour. Both extras are things the RGB channels do not express
-directly:
+  ch0  background-subtracted frame (the session reference removed). As a
+       separate view this added 1.21 points.
+  ch1  marker-size map. Markers look bigger when pushed toward the camera, so
+       this is a rough depth cue, and unlike lateral marker motion it isn't
+       just a copy of contact area (r = 0.39 vs 0.97). 128 = unchanged,
+       brighter = grew, darker = shrank.
 
-  ch0  background-subtracted deformation.  Each session has a non-contact
-       reference frame (the gel at rest). Subtracting it removes the gel's fixed
-       appearance -- its wear, its tint, its lighting falloff -- and leaves only
-       what this press did. As a standalone view this was worth +1.21 points.
-
-  ch1  marker-size map.  The gel carries ~100 printed markers on a 58 px
-       lattice. A marker's APPARENT SIZE grows as it moves toward the camera, so
-       size change is a depth cue, and it is the one geometric quantity measured
-       in this project that is not redundant with contact area (r = 0.39, versus
-       r = 0.97 for lateral marker motion). Rendered as a dense map: 128 means
-       unchanged, brighter means the marker grew (pressed closer), darker means
-       it shrank.
-
-Computed once and cached, because tracking ~100 markers per frame with
-matchTemplate is far too slow to run inside a dataloader.
-
-Output: one memmap of shape (N, 480, 640, 2) uint8 plus rows.csv for alignment,
-which is ~3.8 GB -- cheaper than 6,115 separate PNGs to open.
+Marker tracking is too slow for a dataloader, so this runs once and saves a
+(N, 480, 640, 2) uint8 memmap (~3.8 GB) plus rows.csv.
 
 Usage:
     python make_extra_channels.py --jobs 2
@@ -42,9 +26,9 @@ from marker_field import find_markers, track
 from nested_cv import EXCLUDE
 
 BG_REF_DIR = Path("C:/datasets/touch_and_go/bg_refs")
-BG_GAIN = 2.0           # matches extract_features.py's background-subtracted view
+BG_GAIN = 2.0           # same as extract_features.py
 H, W = 480, 640
-DISC = 13               # radius of the blob painted per marker, ~ a quarter pitch
+DISC = 13               # radius of the disc drawn for each marker
 
 
 def _disc(r):
@@ -63,7 +47,7 @@ def load_gray(p):
 
 
 def marker_map(ref_gray, img_gray, pts):
-    """Dense map of per-marker size ratio, painted at each marker's new position."""
+    """Image of each marker's size ratio, drawn where the marker moved to."""
     out = np.full((H, W), 128, dtype=np.uint8)
     if len(pts) == 0:
         return out
@@ -84,7 +68,7 @@ def marker_map(ref_gray, img_gray, pts):
 
 
 def one(task):
-    """(index, frame path, video_id) -> (index, HxWx2 uint8) ; cached ref per call."""
+    """(index, frame path, video_id) -> (index, HxWx2 uint8)."""
     i, fpath, vid = task
     img = load_gray(fpath)
     ref = load_gray(BG_REF_DIR / f"{vid}.png")
@@ -106,8 +90,8 @@ def main():
     ap.add_argument("--like", type=Path, default=Path("../features_dinop9"))
     ap.add_argument("--out", type=Path, default=Path("../cache_extra"))
     ap.add_argument("--jobs", type=int, default=2,
-                    help="Kept low by default: a fine-tune may be using the CPU "
-                         "to decode frames for the GPU at the same time")
+                    help="worker processes (low by default so a training run "
+                         "can share the CPU)")
     args = ap.parse_args()
 
     df = pd.read_csv(args.index)

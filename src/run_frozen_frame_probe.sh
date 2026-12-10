@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Frozen frame-level probe, all five session-grouped folds.
-# Waits for the fusion chain to finish first so the two sklearn jobs do not
-# contend for cores while the DirectML extraction needs a loader thread.
-# Frozen features are encoder-independent, so one fixed pair of dirs is valid
-# for every fold; only the fold boundary changes.
+# Waits for the fusion chain first so they don't fight over CPU cores.
+# Frozen features are the same for every fold, so one pair of dirs is used.
 set -u
 PY="C:/dev/tactile-gpu/.venv/Scripts/python.exe"
 cd "$(dirname "$0")" || exit 1
