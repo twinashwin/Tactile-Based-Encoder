@@ -1,17 +1,12 @@
-"""Is touch wrong in the same places vision is wrong?
+"""Do vision and touch make mistakes on the same presses?
 
-Fusion can only help where one modality is right and the other is not. This
-cross-tabulates per-example predictions from vision-only and touch-only under the
-identical nested-CV split, and reports:
+Fusion only helps where one modality is right and the other is wrong. Using the
+same nested-CV split for both, this reports:
 
-  - the 2x2 agreement table
-  - P(touch right | vision wrong), which is fusion's entire opportunity
-  - an ORACLE bound: accuracy if a perfect referee always picked the correct
-    modality. No real fusion mechanism can beat it, so it bounds what fusion
-    could ever be worth on these features.
-  - the correlation between the two error patterns. Independent errors are what
-    makes fusion pay; correlated errors mean both sensors fail on the same hard
-    instances, for a shared underlying reason.
+  - the 2x2 right/wrong table
+  - P(touch right | vision wrong)
+  - oracle accuracy (right if either one is right), an upper bound for fusion
+  - the correlation between the two sets of errors
 
 Usage:
     python complementarity.py --features ../features_dinop9 --out ../results
@@ -33,9 +28,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--features", type=Path, default=Path("../features_dinop9"))
     ap.add_argument("--touch-features", type=Path, default=None,
-                    help="Take touch.npy from here instead, so the upgraded touch "
-                         "encoder can be fused against the same vision features. "
-                         "Row order is asserted identical.")
+                    help="load touch.npy from this dir instead (rows must "
+                         "match)")
     ap.add_argument("--out", type=Path, default=Path("../results"))
     args = ap.parse_args()
 

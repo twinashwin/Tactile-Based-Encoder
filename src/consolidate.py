@@ -1,13 +1,8 @@
-"""Compare every tagged run, pick the winner, write ONE canonical result.
+"""Collect the report_data_<tag>.json runs and keep the best one.
 
-The ablation produced a report_data_<tag>.json per configuration. This collapses
-them into results/final.json (the configuration that actually wins) and moves the
-per-run files into results/runs/ so the results directory has a single obvious
-answer in it rather than a dozen near-identical candidates.
-
-Selection is on pooled macro-F1 of the best feature set, with the fold-to-fold
-standard deviation reported alongside so a "win" inside the noise band is visible
-as such rather than being presented as a result.
+Writes the winner to results/final.json and moves the per-run files into
+results/runs/. Runs are ranked by pooled macro-F1, and the fold std is printed
+too so you can see when the winner is within noise of the runner-up.
 """
 
 import csv
@@ -27,7 +22,7 @@ CONFIGS = {
 
 
 def load(tag):
-    """Look in results/ first, then results/runs/ for already-archived runs."""
+    """Check results/ first, then results/runs/."""
     for base in (RESULTS, RESULTS / "runs"):
         p = base / f"report_data{tag}.json"
         if p.exists():
@@ -36,7 +31,7 @@ def load(tag):
 
 
 def best_run(data):
-    """Best (feature set, model) cell in a configuration, by pooled macro-F1."""
+    """Best (feature set, model) pair in a run, by pooled macro-F1."""
     return max(data["runs"], key=lambda r: r["macro_f1"])
 
 
@@ -62,7 +57,7 @@ def main() -> None:
     wr = best_run(win)
     win["config"] = CONFIGS[winner_tag]
     win["config_tag"] = winner_tag
-    # Keep the ablation ladder so the report can show what each change bought.
+    # keep every run's score for the ablation table
     win["ablation"] = [
         {"config": CONFIGS[t],
          "dim": best_run(loaded[t])["dim"],
@@ -74,7 +69,7 @@ def main() -> None:
          "is_winner": t == winner_tag}
         for t in CONFIGS if t in loaded]
 
-    # Is the winner actually distinguishable from the runner-up?
+    # how far ahead of the runner-up is it?
     ranked = sorted(loaded, key=lambda t: best_run(loaded[t])["macro_f1"],
                     reverse=True)
     print(f"\nWINNER: {CONFIGS[winner_tag]}")
@@ -91,8 +86,7 @@ def main() -> None:
 
     (RESULTS / "final.json").write_text(json.dumps(win))
 
-    # Flat, one row per result. final.json keeps the confusion matrices and
-    # per-class arrays the report needs; this is the version meant to be read.
+    # short readable summary; final.json has the full details
     rows = []
     for tag, label in CONFIGS.items():
         if tag not in loaded:

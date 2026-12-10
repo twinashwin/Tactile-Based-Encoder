@@ -1,8 +1,6 @@
-"""Re-run the six experiments and dump everything the report needs as JSON.
+"""Re-run the six baseline experiments and save the report data as JSON.
 
-Kept separate from run_experiments.py so the experiment script stays focused on
-producing results and reporting concerns don't leak into it. Imports the split,
-models and seed from run_experiments, so the numbers match it exactly.
+Uses the splits, models and seed from run_experiments.py, so the numbers match.
 """
 
 import argparse

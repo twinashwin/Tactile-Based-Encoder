@@ -1,18 +1,15 @@
-"""Extract the labeled frames the experiments need from video.mp4 / gelsight.mp4.
+"""Pull the needed frames out of video.mp4 / gelsight.mp4.
 
-This replaces the dataset's bundled extract_frame.py, which (a) writes every frame
-of every video and (b) calls cap.set(CAP_PROP_POS_FRAMES, i) once per frame. On
-H.264 each such seek re-decodes from the preceding keyframe, so per-frame seeking is
-far slower than a single sequential pass. Here we decode each stream once, front to
-back, and write only the frames named in the index.
+The dataset's own extract_frame.py writes every frame and seeks before each
+one, which is very slow on H.264. This decodes each video once from start to
+end and only writes frames that are in the index.
 
-Output layout matches the original so downstream code is unchanged:
+Output paths are the same as the original script's:
 
     <session>/video_frame/0000000053.jpg
     <session>/gelsight_frame/0000000053.jpg
 
-Already-extracted frames are skipped, so re-running after changing
---frames-per-run only does the new work.
+Frames that already exist are skipped.
 
 Usage:
     python extract_frames.py --index ../index.csv --frames-per-run 9
@@ -30,7 +27,7 @@ from common import select_pool_frames, select_rows
 
 
 def wanted_from_labels(labels_path: Path) -> dict[str, set[int]]:
-    """Every labeled frame, including Inconclusive (-1). Complete but expensive."""
+    """Every labelled frame, Inconclusive (-1) included."""
     df = pd.read_csv(labels_path, header=None, names=["rel_path", "label"])
     out: dict[str, set[int]] = defaultdict(set)
     for rel in df["rel_path"]:
@@ -40,12 +37,10 @@ def wanted_from_labels(labels_path: Path) -> dict[str, set[int]]:
 
 
 def wanted_from_index(index_path: Path, unit: str, k: int) -> dict[str, set[int]]:
-    """Only the frames the experiments consume.
+    """Just the frames the experiments use.
 
-    unit="run" with k=1 gives the run midpoint (one frame per press). k>1 gives
-    k evenly-spaced frames per press, for embedding mean-pooling. Uses the same
-    selectors as feature extraction, so the two cannot disagree about which
-    frames exist on disk.
+    k=1 is the middle frame of each press, k>1 is k evenly spaced frames. Uses
+    the same helpers as extract_features.py.
     """
     df = pd.read_csv(index_path)
     if unit == "frame":
@@ -62,7 +57,7 @@ def wanted_from_index(index_path: Path, unit: str, k: int) -> dict[str, set[int]
 
 
 def extract_stream(video_path: Path, out_dir: Path, wanted: set[int]) -> int:
-    """Sequentially decode video_path, writing frames whose index is in `wanted`."""
+    """Decode video_path in order and write the frames listed in `wanted`."""
     if not video_path.exists():
         return 0
 
@@ -78,7 +73,7 @@ def extract_stream(video_path: Path, out_dir: Path, wanted: set[int]) -> int:
     while remaining and idx <= last:
         ok, frame = cap.read()
         if not ok:
-            break  # stream ended early; caller reports the shortfall
+            break  # video ended early; the caller reports it
         if idx in remaining:
             cv2.imwrite(str(out_dir / f"{idx:010d}.jpg"), frame)
             remaining.discard(idx)
@@ -94,11 +89,10 @@ def main() -> None:
                     help="index.csv from build_index.py (recommended)")
     ap.add_argument("--unit", choices=["run", "frame"], default="run")
     ap.add_argument("--frames-per-run", type=int, default=1,
-                    help="1 = midpoint only; k>1 = k evenly-spaced frames per "
-                         "press for mean-pooling; 0 = every labeled frame")
+                    help="1: middle frame; k>1: k evenly spaced frames per "
+                         "press; 0: every labelled frame")
     ap.add_argument("--labels", type=Path, default=None,
-                    help="label.txt - extracts EVERY labeled frame incl. "
-                         "Inconclusive (~45 GB). Rarely what you want.")
+                    help="label.txt; extracts every labelled frame (~45 GB)")
     ap.add_argument("--data-root", type=Path,
                     default=Path(r"C:\datasets\touch_and_go\dataset"))
     args = ap.parse_args()

@@ -1,23 +1,17 @@
-"""Fuse vision with the FINE-TUNED touch features, on the leaky protocol.
+"""Fuse vision with the fine-tuned touch features.
 
-Touch-only reached 0.8031 leaky (fine-tuned encoder, 9 frames, raw+bg views,
-tuned MLP), which already edges ViTaPEs' 0.8010 visuo-tactile figure. The obvious
-next question is what the same system does WITH vision, and the answer was never
-measured: every fusion number in this project used the old weak touch features
-(0.4664-0.4940 accuracy) under the grouped protocol.
+Earlier fusion runs all used the weaker frozen touch features (0.47-0.49
+accuracy). With fine-tuned touch at 0.8031 on the random split, this checks how
+much vision still adds. Defaults to the random split; --grouped for the
+session split.
 
-Fusion gain here is known to scale with touch quality -- it went +0.87 -> +1.31
-when touch improved from 0.4664 to 0.4940 -- so with touch an order of magnitude
-better the complementarity question is genuinely open.
+Reports, as in confidence_fusion.py:
+  vision only, touch only
+  concat       block-equalised concatenation
+  late fusion  fixed-weight average of the two predictions
+  oracle       right if either one is right
 
-Rules scored, matching confidence_fusion.py so the numbers are comparable:
-  vision only / touch only          the two single modalities
-  concat                            feature-level, block-equalised
-  late fusion (fixed weight)        the rule that won before (0.8633 grouped)
-  oracle                            upper bound: right if EITHER is right
-
-CAVEAT: the vision tower is FROZEN DINOv2. Only touch was fine-tuned, so this
-understates what a symmetric system would do.
+Only touch is fine-tuned; vision is still frozen DINOv2.
 
 Usage:
     python fuse_ft.py --vision ../features_dinop9 \
@@ -99,19 +93,9 @@ def main():
 
     rec("vision", Pv); rec("touch", Pt); rec("concat", Pc)
 
-    # late fusion: weight chosen on a HELD-OUT slice of train.
-    #
-    # The previous version fit both towers on all of `tr` and then swept the
-    # weight against `np.array_split(tr, 4)[0]`, a slice of `tr` itself. Both
-    # towers memorise their training data, so every weight from 0.0 to 1.0 tied
-    # at exactly 1.0000 accuracy on that slice. The loop's strict `>` kept the
-    # first entry, so w=0.0 was never selected on evidence, it won a degenerate
-    # tie, and late fusion silently collapsed to vision alone on every fold of
-    # both protocols. Fitting on train-minus-slice instead gives a real curve
-    # that peaks near w=0.4.
-    #
-    # The slice is also grouped now. array_split cuts by array position, which
-    # can put presses from one session on both sides of the boundary.
+    # Late fusion: choose the weight on a held-out, grouped slice of
+    # train. (Choosing it on data the models were trained on gives 100%
+    # accuracy for every weight, so it always picked w=0, i.e. vision only.)
     inner = StratifiedGroupKFold(4, shuffle=True, random_state=SEED)
     i_fit, i_sel = next(inner.split(np.zeros(len(tr)), y[tr], sg[tr]))
     fit_idx, sel_idx = tr[i_fit], tr[i_sel]

@@ -1,29 +1,19 @@
 """Masked-autoencoder pretraining of DINOv2 on unlabelled gel frames.
 
-WHY MAE AND NOT DINOv2's OWN OBJECTIVE
---------------------------------------
-The supervised fine-tune trains on 3,672 images against 21M parameters and shows
-a ~25 point train/validation gap -- it is memorising. The only information-adding
-resource on this machine is the 1.17M unlabelled frames already sitting in the
-session videos. Using them needs a self-supervised objective, and on fixed
-hardware the choice of objective is a hardware decision, not a taste one:
+The supervised fine-tune has only 3,672 training images for a 21M-parameter
+model and overfits badly (~25 point train/val gap). There are 1.17M unlabelled
+frames in the session videos, so we pretrain on those first.
 
-    DINOv2 multi-crop (2 global + 8 local)  ~10 fwd/img   infeasible (>120 h)
-    2-view contrastive (SimCLR-style)        ~2 fwd+bwd   ~80 h
-    MAE, 75% masking                         0.25x tokens ~28 h   <-- this
+MAE was picked because it's the only option that fits on this GPU:
 
-MAE is the cheapest because dropping 75% of the patches means the encoder runs on
-64 tokens instead of 256. It is the only one of the three that fits.
+    DINOv2 multi-crop      >120 h
+    SimCLR-style 2-view    ~80 h
+    MAE, 75% masking       ~28 h  (encoder sees 64 of 256 patches)
 
-LEAKAGE
--------
-Pretraining is per-fold and sees ONLY that fold's training sessions, enforced by
-unlabelled_frames.sessions_for_fold. Pretraining on all sessions and then
-evaluating on held-out ones would let the encoder adapt to the exact gel wear and
-lighting the test fold exists to measure. The cost of doing this honestly is that
-one pretraining run buys one fold, so the result carries single-fold noise
-(+/- ~3 points) -- five folds would be five pretraining runs, which does not fit
-the week.
+Each fold's pretraining only uses that fold's training sessions (see
+unlabelled_frames.sessions_for_fold); otherwise the encoder would get to see
+the test sessions' gels. That means one run per fold, and so far only one fold
+has been run, so expect about +/-3 points of noise.
 
 Usage:
     python pretrain_mae.py --fold 0 --steps 40000 --batch 32
@@ -47,10 +37,9 @@ PATCH = 14
 
 
 class Attn(nn.Module):
-    """Plain multi-head attention: explicit matmul, no fused kernels.
+    """Multi-head attention written out with plain matmuls.
 
-    DirectML does not reliably provide the fused attention paths that
-    nn.TransformerEncoderLayer reaches for, and this runs on DirectML.
+    nn.TransformerEncoderLayer's fused kernels don't work reliably on DirectML.
     """
 
     def __init__(self, d, heads):
@@ -82,7 +71,7 @@ class Block(nn.Module):
 
 
 def patchify(img, p=PATCH):
-    """(B,3,H,W) -> (B, N, p*p*3), raster order matching patch_embed's flatten."""
+    """(B,3,H,W) -> (B, N, p*p*3), in the same order as patch_embed."""
     B, C, H, W = img.shape
     h, w = H // p, W // p
     x = img.reshape(B, C, h, p, w, p).permute(0, 2, 4, 3, 5, 1)
@@ -96,8 +85,7 @@ class MAE(nn.Module):
         self.size = size
         self.n = (size // PATCH) ** 2
         d = backbone.pos_embed.shape[-1]
-        # DINOv2's pos_embed is stored for 518px (1369 patches + cls); ask the
-        # model to interpolate it down to our resolution once, then reuse
+        # pos_embed is stored for 518px, so interpolate it once to our size
         with torch.no_grad():
             dummy = torch.zeros(1, self.n + 1, d)
             pe = backbone.interpolate_pos_encoding(dummy, size, size)
@@ -138,14 +126,12 @@ class MAE(nn.Module):
         pred = self.head(self.dec_norm(y))                   # B, n, p*p*3
 
         tgt = patchify(img)
-        # per-patch pixel normalisation, as in the MAE paper: without it the loss
-        # is dominated by patches that merely happen to be bright
+        # normalise each target patch, as in the MAE paper
         mu = tgt.mean(-1, keepdim=True)
         sd = tgt.var(-1, keepdim=True).add(1e-6).sqrt()
         tgt = (tgt - mu) / sd
 
-        # 1 on patches the encoder never saw, 0 on the visible ones; loss is
-        # computed on the masked patches only, which is the whole point
+        # loss only on the masked patches (mask = 1)
         lost = torch.ones(B, self.n, device=x.device).scatter(1, ids, 0.0)
         loss = (((pred - tgt) ** 2).mean(-1) * lost).sum() / lost.sum().clamp(min=1)
         return loss

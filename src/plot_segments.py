@@ -6,10 +6,8 @@ Produces four PNGs in results/:
   seg_distributions.png per-class region area and volume distributions
   seg_iqr.png           all classes on one axis, median + IQR
 
-Design notes: eighteen classes is far past the number of categorical hues that
-stay distinguishable, so the per-class panels are small multiples against a
-pooled reference rather than eighteen overlaid series, and the summary figures
-use one hue with position carrying the comparison.
+Eighteen overlaid colours would be unreadable, so per-class plots are small
+multiples against the pooled data, and the summary plots use a single colour.
 
 Usage:
     python plot_segments.py
@@ -30,9 +28,7 @@ from segment_texture import BG_REF_DIR, region_measures, segment
 
 import os
 
-# Deck-matched dark theme (sampled from the target Google Slides deck) or the
-# light default. Set FIGTHEME=dark to render figures that sit on the deck's
-# #161826 background instead of punching a white rectangle into it.
+# FIGTHEME=dark matches the slide deck's #161826 background; default is light.
 if os.environ.get("FIGTHEME", "light") == "dark":
     SURFACE = "#161826"
     INK = "#f3f2f6"
@@ -58,7 +54,6 @@ def style(ax, keep=("bottom", "left")):
             ax.spines[s].set_color(REF)
 
 
-# --------------------------------------------------------------------------
 def fig_pipeline(out):
     """Four stages of the pipeline on two contrasting materials."""
     rows = pd.read_csv("../features_dinop9/rows.csv")
@@ -104,7 +99,6 @@ def fig_pipeline(out):
     print("wrote", out)
 
 
-# --------------------------------------------------------------------------
 def fig_heatmap(d, out):
     heat, classes = d["heat"], d["heat_classes"]
     vmax = np.percentile(heat, 99.5)
@@ -136,7 +130,6 @@ def fig_heatmap(d, out):
     print("wrote", out)
 
 
-# --------------------------------------------------------------------------
 def fig_distributions(d, out):
     ra, rv, rl = d["region_area"], d["region_volume"], d["region_label"]
     classes = sorted(set(rl.tolist()))
@@ -173,7 +166,6 @@ def fig_distributions(d, out):
     print("wrote", out)
 
 
-# --------------------------------------------------------------------------
 def fig_iqr(d, out):
     """All classes on one axis: median + IQR for area, volume and spacing."""
     lab = d["press_label"]
@@ -222,12 +214,11 @@ def fig_iqr(d, out):
     print("wrote", out)
 
 
-# --------------------------------------------------------------------------
 def fig_markers(out):
-    """The discovery: the segmented dots are the gel's printed markers."""
+    """Show that the segmented dots are the gel's printed markers."""
     from scipy import ndimage as ndi
     rows = pd.read_csv("../features_dinop9/rows.csv")
-    # bg_refs covers more sessions than rows.csv; take the first that overlaps
+    # use the first session that's in both bg_refs and rows.csv
     for f in sorted(BG_REF_DIR.glob("*.png")):
         sub = rows[rows.gelsight_frame_path.str.contains(f.stem, regex=False)]
         if len(sub):

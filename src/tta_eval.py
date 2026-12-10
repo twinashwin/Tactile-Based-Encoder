@@ -1,20 +1,11 @@
-"""Re-score already-trained fine-tune checkpoints with test-time frame averaging.
+"""Re-score the fine-tuned checkpoints, averaging over several frames per press.
 
-WHY THIS IS CHEAP
------------------
-The fine-tune trains on ONE frame per press because nine frames would be nine
-times the training cost. But nothing forces inference to use one frame. Each press
-is a contiguous run of frames of the same material, so averaging the model's
-predictions across nine of them costs only inference -- and inference on DirectML
-is ~52 img/s against ~7 img/s for training. Five folds is about twenty minutes.
+Training used one frame per press to save time, but at test time we can average
+predictions over nine. No retraining is needed: it just loads the existing fold
+checkpoints. All five folds take about twenty minutes on DirectML.
 
-Crucially this needs NO retraining: it loads the fold checkpoints the clean 5-fold
-run already wrote and only changes how they are scored. If it helps, it is the
-best accuracy-per-GPU-hour change available; if it does not, it cost twenty
-minutes.
-
-Averaging LOGITS rather than votes, and reporting both, because a hard vote throws
-away the model's confidence and nine frames is few enough that ties matter.
+Both logit averaging and majority voting are reported. Voting throws away
+confidence, and with nine frames ties are common.
 
 Usage:
     python tta_eval.py --ckpt-dir ../results/ft_ckpt_clean --frames 9
@@ -39,7 +30,7 @@ from nested_cv import EXCLUDE, OUTER_FOLDS, SEED
 
 
 class Flat(Dataset):
-    """Flat list of frames; the caller regroups them by press afterwards."""
+    """Flat list of frames; the caller groups them back by press."""
 
     def __init__(self, paths, tf):
         self.paths, self.tf = paths, tf
@@ -74,8 +65,7 @@ def main():
     df = pd.read_csv(args.index)
     rows = pd.read_csv(args.like / "rows.csv")
 
-    # the 1-frame selection defines the folds, exactly as in training, so the
-    # split is identical and the only thing that changes is test-time pooling
+    # build folds from the 1-frame selection, same as training
     one = select_rows(df, "run")
     one = one[one.run_id.isin(set(rows.run_id))]
     one = one[[Path(p).exists() for p in one.gelsight_frame_path]]
@@ -87,7 +77,7 @@ def main():
     n_classes = len(kept)
     run_order = one.run_id.tolist()
 
-    # multi-frame selection, grouped by run so each press keeps its own frames
+    # frames to average, grouped by press
     pool = select_pool_frames(df, args.frames)
     pool = pool[pool.run_id.isin(set(run_order))]
     pool = pool[[Path(p).exists() for p in pool.gelsight_frame_path]]
@@ -116,7 +106,7 @@ def main():
             continue
         model = model.to(dev).eval()
 
-        # flatten every test press's frames into one pass, remembering owners
+        # run all test frames in one pass and remember which press each is from
         paths, owner = [], []
         for j, i in enumerate(te):
             fs = by_run.get(run_order[i], [])
@@ -149,8 +139,7 @@ def main():
             mean_prob[j] = P[s].mean(0)
             for c in L[s].argmax(1):
                 votes[j, c] += 1
-        # single-frame reference: the middle frame of each press, which is what
-        # the training run was scored on
+        # single middle frame, as in the original scoring
         mid = np.zeros((n, n_classes), dtype=np.float64)
         for j in range(n):
             idx = np.flatnonzero(owner == j)

@@ -1,19 +1,11 @@
-"""Contrastive vision -> touch alignment, the UniTouch recipe on our own pairs.
+"""Align touch features to vision features with a contrastive loss.
 
-UniTouch reaches 61.3% touch-only on Touch and Go by aligning tactile embeddings
-to image embeddings through self-supervision, then linear-probing the frozen
-tactile side. The dataset gives us exactly the pairing that needs: every press has
-a vision embedding and a touch embedding of the same instant.
+This is roughly what UniTouch does (61.3% touch-only on Touch and Go), using
+our own image/touch pairs. A small projector maps the frozen touch features
+toward the matching frozen vision features (symmetric InfoNCE). At test time
+the classifier only sees projected touch.
 
-Method: train a projector on the FROZEN touch features so that its output matches
-the paired FROZEN vision embedding, under a symmetric InfoNCE loss. Vision is a
-training signal only - at test time the classifier sees projected touch and
-nothing else, so this is representation learning, not leakage.
-
-Leakage control that actually matters here: the projector is trained inside each
-outer fold on TRAINING sessions only. Fitting it on all pairs first, then
-cross-validating the classifier, would let test-session structure into the
-representation and inflate everything downstream.
+The projector is trained inside each outer fold on training sessions only.
 
 Usage:
     python align.py --features ../features_dinop9 --out ../results
@@ -36,12 +28,12 @@ from sklearn.preprocessing import StandardScaler
 from common import CLASS_NAMES
 from nested_cv import EXCLUDE, INNER_FOLDS, OUTER_FOLDS, SEED
 
-CHECKPOINTS = [25, 50, 100, 200]     # projector epochs, chosen on the inner fold
+CHECKPOINTS = [25, 50, 100, 200]     # projector epochs to try
 TEMP = 0.07
 
 
 class TouchProjector(nn.Module):
-    """Small MLP mapping frozen touch features into the vision embedding space."""
+    """Small MLP from touch features to the vision embedding space."""
 
     def __init__(self, d_touch: int, d_vision: int, d_hidden: int = 512):
         super().__init__()
@@ -55,7 +47,7 @@ class TouchProjector(nn.Module):
 
 
 def info_nce(z: torch.Tensor, v: torch.Tensor, temp: float = TEMP) -> torch.Tensor:
-    """Symmetric contrastive loss: press i's touch must match press i's vision."""
+    """Symmetric InfoNCE between paired touch and vision embeddings."""
     logits = z @ v.T / temp
     labels = torch.arange(len(z), device=z.device)
     return 0.5 * (F.cross_entropy(logits, labels) +
@@ -64,7 +56,7 @@ def info_nce(z: torch.Tensor, v: torch.Tensor, temp: float = TEMP) -> torch.Tens
 
 def train_projector(Ttr, Vtr, epochs: int, batch_size: int = 256,
                     lr: float = 1e-3, seed: int = SEED):
-    """Fit the projector on training-fold pairs only. Returns the model."""
+    """Train the projector on the given (training) pairs."""
     torch.manual_seed(seed)
     d_t, d_v = Ttr.shape[1], Vtr.shape[1]
     model = TouchProjector(d_t, d_v)
@@ -78,7 +70,7 @@ def train_projector(Ttr, Vtr, epochs: int, batch_size: int = 256,
         perm = torch.randperm(len(T))
         for i in range(0, len(perm), batch_size):
             idx = perm[i:i + batch_size]
-            if len(idx) < 8:          # a tiny final batch makes InfoNCE unstable
+            if len(idx) < 8:          # skip tiny last batches
                 continue
             opt.zero_grad()
             info_nce(model(T[idx]), V[idx]).backward()
@@ -93,9 +85,10 @@ def project(model, X) -> np.ndarray:
 
 
 def probe(Xtr, ytr, Xte, yte, head="logistic"):
-    """Frozen-feature probe. 'logistic' is the linear-probe convention; 'svm'
-    is the RBF kernel, which touch_heads.py found stronger on tactile features
-    and which the tactile literature (TaCo-L, ResNet-ViT-SVM) actually uses."""
+    """Classifier on top of the features: logistic regression or an RBF SVM.
+
+    The SVM did better on touch in touch_heads.py.
+    """
     sc = StandardScaler().fit(Xtr)
     a, b = sc.transform(Xtr).astype(np.float32), sc.transform(Xte).astype(np.float32)
     a = a / np.clip(np.linalg.norm(a, axis=1, keepdims=True), 1e-8, None)
@@ -142,10 +135,10 @@ def main() -> None:
     chosen = []
 
     for k, (tr, te) in enumerate(outer.split(np.zeros(len(y)), y, groups)):
-        # ---- baseline: raw frozen touch features ----
+        # baseline: raw touch features
         base_pred[te], _ = probe(T[tr], y[tr], T[te], y[te], args.head)
 
-        # ---- INNER: choose projector epochs on downstream macro-F1 ----
+        # pick the number of projector epochs on the inner folds
         inner = StratifiedGroupKFold(n_splits=INNER_FOLDS, shuffle=True,
                                      random_state=SEED)
         ia, ib = next(inner.split(np.zeros(len(tr)), y[tr], groups[tr]))
@@ -159,7 +152,7 @@ def main() -> None:
         best_ep = max(scores, key=scores.get)
         chosen.append(best_ep)
 
-        # ---- refit projector on the FULL outer-train, then probe ----
+        # refit the projector on all of outer-train, then evaluate
         proj = train_projector(T[tr], V[tr], best_ep)
         proj_pred[te], _ = probe(project(proj, T[tr]), y[tr],
                                  project(proj, T[te]), y[te], args.head)

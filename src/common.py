@@ -1,8 +1,7 @@
-"""Shared definitions for the Touch and Go material-classification experiments.
+"""Things shared by the other scripts.
 
-`select_rows` lives here because frame extraction and feature extraction must agree
-exactly on which frames constitute the dataset. If they disagree, feature extraction
-silently drops rows whose JPEGs were never written.
+Frame extraction and feature extraction both pick frames with the functions
+here, so they always agree on which JPEGs exist.
 """
 
 import pandas as pd
@@ -17,19 +16,15 @@ CLASS_NAMES = {
 
 
 def select_rows(df: pd.DataFrame, unit: str) -> pd.DataFrame:
-    """Reduce the index to one row per example.
+    """Pick the rows to use.
 
-    unit="frame": every labeled frame. ~27x more rows, but rows within a run are
-        near-duplicate images, so this inflates N without adding information.
-    unit="run": one frame per contiguous touch run, taken from the run's middle,
-        which sits at peak contact rather than the noisy start/end of the press.
+    unit="frame": every labelled frame (~27x more rows, mostly near-duplicates).
+    unit="run": the middle frame of each press, where contact is firmest.
     """
     if unit == "frame":
         return df.reset_index(drop=True)
 
-    # Sort within each run, then keep the row at the run's midpoint by POSITION.
-    # Selecting by frame_idx value instead would misalign, since a run's frame
-    # indices are session-relative rather than row-relative.
+    # take the middle row by position within the run, not by frame_idx
     df = df.sort_values(["run_id", "frame_idx"]).reset_index(drop=True)
     position = df.groupby("run_id").cumcount()
     run_length = df.groupby("run_id")["frame_idx"].transform("size")
@@ -37,17 +32,10 @@ def select_rows(df: pd.DataFrame, unit: str) -> pd.DataFrame:
 
 
 def select_pool_frames(df: pd.DataFrame, k: int) -> pd.DataFrame:
-    """Keep up to `k` evenly-spaced frames per run, for embedding mean-pooling.
+    """Keep up to `k` evenly spaced frames per press, for averaging embeddings.
 
-    Averaging several frames' embeddings into one vector denoises the estimate of
-    a press without inflating N: the result is still one example per run, so
-    statistical independence is unchanged. Variance falls roughly as 1/k.
-
-    k <= 0 keeps every labeled frame in the run.
-
-    Spacing is done by bucketing each row's rank within its run into k bins and
-    taking the first row of each bin, so short runs simply yield fewer frames
-    rather than duplicates.
+    k <= 0 keeps every frame. Short presses just give fewer frames, never
+    duplicates.
     """
     if k <= 0:
         return df.sort_values(["run_id", "frame_idx"]).reset_index(drop=True)

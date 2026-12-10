@@ -1,35 +1,19 @@
-"""Frame-level linear probe on the SESSION-GROUPED split, scored honestly.
+"""Frame-level linear probe on the session-grouped split.
 
-WHY THIS REPLACES frame_linear_probe.py
----------------------------------------
-That script reported 0.7127 for the fine-tuned encoder on its "video-disjoint
-(leak-free)" split. The split was leak-free with respect to the LINEAR PROBE's
-training frames, but the features it probed came from
-extract_frames_ft.sh, which loads
+Replaces frame_linear_probe.py. Its 0.7127 for the fine-tuned encoder used
+features from ../results/ft_ckpt_leaky10/fold0_best.pt, an encoder fine-tuned
+on the random split, which had seen the test sessions. So that number (and the
++9.78 over frozen) was inflated. The frozen number (0.6149) was fine.
 
-    ../results/ft_ckpt_leaky10/fold0_best.pt
+Here fold k uses encoder k from ft_ckpt_clean (the session-grouped fine-tune),
+the same pairing as grouped_all_folds.sh.
 
-the encoder fine-tuned on the RANDOM (press-level) split. That encoder trained on
-presses drawn from every one of the 124 sessions, including the sessions the
-probe then held out as test. The encoder had already seen the test sessions, so
-0.7127 is contaminated and the +9.78 gain over frozen is inflated. The frozen row
-(0.6149) is unaffected, since frozen DINOv2 never saw this dataset.
+Folds are computed per press and then mapped to frames by run_id. Splitting the
+frames directly could give a different session split from the one encoder k was
+trained with.
 
-WHAT THIS DOES INSTEAD
-----------------------
-Fold k is probed with encoder k from ft_ckpt_clean, the session-grouped 5-fold
-fine-tune, which is the pairing grouped_all_folds.sh already uses for the
-press-level result. No session an encoder trained on appears in its own test
-split.
-
-The fold boundary is derived at PRESS level and then mapped onto frames by
-run_id. Deriving it from the frames directly would be wrong: StratifiedGroupKFold
-balances classes over the samples it is given, so a frame-level call can return a
-different session partition than the press-level call that defined which sessions
-encoder k trained on, which would quietly reintroduce the leak.
-
-Frozen features are encoder-independent, so --template may point at one fixed
-pair of directories and all five folds are still valid.
+Frozen features don't depend on the fold, so --template can point at fixed
+directories for those.
 
 Usage:
     python frame_probe_grouped.py --tag frozen \
@@ -52,7 +36,7 @@ from nested_cv import OUTER_FOLDS, SEED
 
 
 def press_table(d: Path):
-    """Press-level run_id / label / video_id, in the order the row file lists."""
+    """run_id, label and video_id per press, in rows.csv order."""
     rows = pd.read_csv(d / "rows.csv")
     return (rows.run_id.to_numpy(),
             rows.label.to_numpy(),
@@ -60,19 +44,12 @@ def press_table(d: Path):
 
 
 def press_split(d: Path, fold: int, random_split: bool = False):
-    """Test/train run_ids for one outer fold, decided at press level.
+    """Train and test run_ids for one outer fold, split by press.
 
-    Mirrors score_ft_features.py exactly: same class filter, same
-    StratifiedGroupKFold(OUTER_FOLDS, shuffle=True, random_state=SEED), grouped
-    by video_id for the session split and by press for the random one. Fold k
-    here is therefore the fold k that encoder k was trained against.
-
-    The random split keeps each press intact and scatters presses across the
-    boundary, which is the press-level protocol the rest of the project reports.
-    It is deliberately not the frame-level random split the first version of this
-    probe used, where the nine frames of one press were dealt out independently.
-    That is a heavier leak than anything in the published protocols and is not
-    the comparison we want to put next to the session numbers.
+    Same class filter and StratifiedGroupKFold settings as score_ft_features.py,
+    so fold k matches encoder k. Groups are video_id, or one per press with
+    --random. The random split keeps a press's frames together (splitting the
+    frames individually leaks far more).
     """
     run_id, label, video = press_table(d)
     keep = np.array([len(np.unique(video[label == c])) >= 2 for c in label])
@@ -87,7 +64,7 @@ def press_split(d: Path, fold: int, random_split: bool = False):
 
 
 def load_frames(dirs):
-    """Per-frame features concatenated across views, plus each frame's run_id."""
+    """Per-frame features from all views side by side, plus each frame's run_id."""
     X, blocks, run_ids = [], [], None
     for d in dirs:
         d = Path(d)
@@ -103,11 +80,9 @@ def load_frames(dirs):
 
 
 def probe(Xtr, ytr, Xte, yte, blocks, C):
-    """Single linear layer, block-equalised, L2-normalised rows.
+    """Linear probe with the same preprocessing as frame_linear_probe.py.
 
-    Identical preprocessing to frame_linear_probe.py so the corrected numbers
-    stay comparable to the ones already recorded. Scaling uses training-fold
-    statistics only.
+    Scaling is fit on the training fold.
     """
     mu, sd = Xtr.mean(0), Xtr.std(0)
     sd = np.clip(sd, 1e-8, None)
@@ -163,7 +138,7 @@ def main():
               f"{X.shape[1]} dims {blocks}", flush=True)
         print(f"  train {len(tr):,} frames | test {len(te):,} frames", flush=True)
 
-        # regularisation chosen on an inner split of TRAIN only, grouped by press
+        # pick C on an inner split of train, grouped by press
         inner = StratifiedGroupKFold(4, shuffle=True, random_state=SEED)
         i_fit, i_val = next(inner.split(np.zeros(len(tr)), y[tr],
                                         run_ids[tr]))
@@ -182,7 +157,7 @@ def main():
                      "n_test": int(len(te))})
         del X
 
-        # written after every fold so a power cut keeps what finished
+        # save after each fold
         acc = np.array([r["accuracy"] for r in recs])
         f1s = np.array([r["macro_f1"] for r in recs])
         out.parent.mkdir(parents=True, exist_ok=True)

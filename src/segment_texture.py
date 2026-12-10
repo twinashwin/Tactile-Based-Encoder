@@ -1,27 +1,19 @@
-"""Step 1 of the morphology track: turn a gel imprint into separated contact regions.
+"""Split a gel imprint into separate contact regions.
 
-PIPELINE
---------
-    frame - session reference        isolate deformation (markers/lighting cancel)
-    |residual| > threshold           binary mask: contact vs no contact
-    opening(disk 2)                  drop speckle noise
-    closing(disk 2)                  fill pinholes inside a contact patch
-    distance transform               distance from each contact pixel to background
-    watershed on -distance           SPLIT touching patches that thresholding merged
+Steps:
+    subtract the session reference frame
+    threshold |residual| to get a contact mask
+    opening then closing (disk 2) to clean up noise and holes
+    distance transform, then watershed to split touching regions
 
-Watershed is the load-bearing step. Plain thresholding merges neighbouring grains
-into one blob wherever they touch, which destroys exactly the size distribution we
-are trying to measure -- the earlier blob_stats.py run had that problem and
-reported near-identical distributions for all eighteen materials.
+Without the watershed, neighbouring grains merge into one blob. That's what
+happened in blob_stats.py, and every material came out looking the same.
 
-PER-REGION MEASURES
-    area     pixels in the region
-    volume   sum of the residual over the region -- how deep as well as how wide.
-             A proxy for indentation depth, since the residual grows with gel
-             deformation. NOT calibrated depth: GelSight RGB encodes surface SLOPE
-             under coloured lights, so this is monotone-ish in depth rather than
-             metric. Named "volume" for the intuition, with that caveat attached.
-    centroid used for nearest-neighbour spacing (how close the dots are)
+Per region we record:
+    area      pixel count
+    volume    sum of the residual over the region. Only a rough stand-in for
+              depth, since GelSight colour encodes slope, not height.
+    centroid  for nearest-neighbour spacing
 
 Usage:
     python segment_texture.py --per-class 120 --out ../results/segments.npz
@@ -42,12 +34,12 @@ from common import CLASS_NAMES
 from nested_cv import EXCLUDE
 
 BG_REF_DIR = Path("C:/datasets/touch_and_go/bg_refs")
-THRESH = 25.0        # fixed cut on the residual; see blob_stats.py docstring
+THRESH = 25.0        # same cut as blob_stats.py
 MIN_AREA = 6         # px
 
 
 def segment(img, ref, thresh=THRESH):
-    """Return (labels, residual). Labels are watershed-separated contact regions."""
+    """Return (labels, residual), where labels are the watershed regions."""
     d = np.abs(img - ref)
     mask = d > thresh
     mask = binary_opening(mask, disk(2))
@@ -56,8 +48,8 @@ def segment(img, ref, thresh=THRESH):
         return np.zeros(mask.shape, dtype=np.int32), d
 
     dist = ndimage.distance_transform_edt(mask)
-    # Seeds = local maxima of the distance transform, one per grain. A 7 px
-    # footprint suppresses duplicate seeds inside a single grain.
+    # seeds are local maxima of the distance transform; the 7 px footprint
+    # stops one grain getting two seeds
     peaks = (dist == ndimage.maximum_filter(dist, size=7)) & (dist > 1.5)
     markers, _ = ndimage.label(peaks)
     labels = watershed(-dist, markers, mask=mask)
@@ -65,7 +57,7 @@ def segment(img, ref, thresh=THRESH):
 
 
 def region_measures(labels, resid):
-    """area, volume and centroid for every region."""
+    """Area, volume and centroid of every region."""
     n = int(labels.max())
     if n == 0:
         return np.array([]), np.array([]), np.zeros((0, 2))

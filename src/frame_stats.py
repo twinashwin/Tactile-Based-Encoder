@@ -1,13 +1,8 @@
-"""Measure the real per-channel mean/std of Touch and Go gel frames.
+"""Per-channel mean and std of the gel frames, for --norm gelsight.
 
-finetune_dino.py normalises with ImageNet statistics, which describe photographs
-of the world. A GelSight frame is a sheet of elastomer lit by three fixed
-coloured LEDs: its colour distribution is narrow, strongly biased toward
-whichever LEDs dominate, and nothing like ImageNet's. Normalising with the wrong
-statistics puts every input in the wrong part of the encoder's expected range
-before a single weight is trained.
-
-Samples presses rather than reading all 6,115, since the mean converges quickly.
+Gel frames are lit by three coloured LEDs and look nothing like ImageNet
+photos, so ImageNet normalisation doesn't fit them. A random sample of presses
+is enough to get stable numbers.
 
 Usage:
     python frame_stats.py --n 800
@@ -43,7 +38,7 @@ def main():
     pick = rng.choice(len(paths), size=min(args.n, len(paths)), replace=False)
     print(f"sampling {len(pick):,} of {len(paths):,} presses")
 
-    # accumulate sums, not a list of arrays -- 800 full frames is 2.9 GB
+    # keep running sums; 800 frames in memory would be 2.9 GB
     s = np.zeros(3, dtype=np.float64)
     ss = np.zeros(3, dtype=np.float64)
     npx = 0

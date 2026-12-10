@@ -1,17 +1,11 @@
-"""Frozen-probe baseline on ONE midpoint frame per press -- the control for fine-tuning.
+"""Frozen baseline using only the middle frame of each press.
 
-Fine-tuning can only afford one frame per press (nine frames x five folds is 43
-hours on DirectML). Comparing a one-frame fine-tune against the nine-frame frozen
-headline of 0.6154 would therefore confound two changes at once: unfreezing the
-encoder, and throwing away eight ninths of the input.
+The fine-tune uses one frame per press (nine would take ~43 hours), so it
+shouldn't be compared with the nine-frame frozen result (0.6154). This runs the
+frozen encoder on the same single frame and the same fold, so the only
+difference is whether the encoder was trained.
 
-This script supplies the missing control -- the SAME encoder, FROZEN, on the SAME
-single midpoint frame, scored on the SAME grouped fold. The difference between
-this and the fine-tuned run isolates exactly one thing: whether training the
-encoder's weights helps.
-
-Runs on GPU where available; the forward pass is ~52 img/s on DirectML, so the
-whole thing takes a couple of minutes.
+Takes a couple of minutes on a GPU.
 
 Usage:
     python frozen_1frame.py --folds 1
@@ -111,8 +105,7 @@ def main():
         for bi, xb in enumerate(loader):
             f = model.forward_features(xb.to(dev))
             cls, patch = f["x_norm_clstoken"], f["x_norm_patchtokens"]
-            # same representation the fine-tuned head sees, so the only
-            # difference between the two runs is whether weights are trained
+            # same features the fine-tuned head gets
             v = torch.cat([cls, patch.mean(1), patch.std(1)], dim=1)
             feats.append(v.detach().cpu().numpy())
             if bi % 40 == 0:

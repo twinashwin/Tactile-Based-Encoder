@@ -1,28 +1,20 @@
 """Encode the touch stream with UniTouch instead of DINOv2.
 
-UniTouch (Yang et al., CVPR 2024, arXiv:2401.18084) is an ImageBind-derived model whose
-touch tower was contrastively pretrained on tactile data. It reports 61.3% touch-only
-material accuracy on Touch and Go, against our 52.6% with a frozen DINOv2 -- the gap
-this script exists to test.
+UniTouch (Yang et al., CVPR 2024, arXiv:2401.18084) has a touch encoder
+pretrained on tactile data and reports 61.3% touch-only accuracy on Touch and
+Go, vs our 52.6% with frozen DINOv2.
 
-Design notes
-------------
-Weights are loaded HERE rather than via x2touch(pretrained=True), for three reasons:
-  1. that path calls torch.load() with no map_location, so a CUDA-saved checkpoint
-     dies on a CPU-only machine;
-  2. it hardcodes './last_new.ckpt' relative to the working directory;
-  3. it calls load_state_dict(strict=False) and discards the result, so a key-name
-     mismatch leaves the model at RANDOM INIT and reports nothing. That failure would
-     produce plausible-looking but meaningless embeddings, so this script inspects the
-     load and refuses to continue if too few parameters matched.
+We load the weights ourselves instead of using x2touch(pretrained=True), which
+has no map_location (fails without CUDA), hardcodes './last_new.ckpt', and
+ignores the result of load_state_dict(strict=False). That last one means a key
+mismatch would silently leave random weights, so we check the load here.
 
-ImageBind's data.py is deliberately not imported: it needs open3d, pytorchvideo and a
-torchvision video API removed in 0.28. Its image transform is reproduced exactly below
--- note the CLIP normalisation statistics, which differ from the ImageNet ones used for
-DINOv2. Using the wrong ones would silently degrade every embedding.
+ImageBind's data.py needs open3d, pytorchvideo and an old torchvision, so its
+image transform is copied below instead. It uses CLIP normalisation, not
+ImageNet.
 
-Row order is taken from an existing feature directory's rows.csv, so the resulting
-touch.npy aligns element-for-element with that directory's vision.npy and labels.npy.
+Rows follow an existing feature dir's rows.csv so touch.npy lines up with its
+vision.npy and labels.npy.
 
 Usage:
     python extract_unitouch.py --like ../features_dinop9 --out ../features_unitouch
@@ -45,7 +37,7 @@ from torchvision import transforms
 UNITOUCH_REPO = Path(r"C:\dev\unitouch\UniTouch")
 CKPT = UNITOUCH_REPO / "last_new.ckpt"
 
-# ImageBind's load_and_transform_vision_data, reproduced. CLIP stats, not ImageNet.
+# Copy of ImageBind's load_and_transform_vision_data (CLIP stats).
 PREPROCESS = transforms.Compose([
     transforms.Resize(224, interpolation=transforms.InterpolationMode.BICUBIC),
     transforms.CenterCrop(224),
@@ -68,15 +60,15 @@ class TouchFrames(Dataset):
 
 
 def load_unitouch(ckpt_path: Path):
-    """Build x2touch and load the pretrained weights, verifying they actually landed."""
+    """Build x2touch and load the pretrained weights, checking that they loaded."""
     sys.path.insert(0, str(UNITOUCH_REPO))
     from ImageBind.models.x2touch_model_part import ModalityType, x2touch
 
-    model = x2touch(pretrained=False)          # no hardcoded path, no CUDA deserialise
+    model = x2touch(pretrained=False)          # we load the weights below
     model.eval()
 
     print(f"loading {ckpt_path.name} ({ckpt_path.stat().st_size / 1024**3:.2f} GB)...")
-    try:                                        # mmap avoids pulling 8.5 GB into RAM
+    try:                                        # mmap: the file is 8.5 GB
         ckpt = torch.load(ckpt_path, map_location="cpu", mmap=True, weights_only=False)
     except (TypeError, RuntimeError):
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -84,8 +76,8 @@ def load_unitouch(ckpt_path: Path):
     state = ckpt.get("state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
     print(f"checkpoint holds {len(state):,} tensors")
 
-    # The repo strips 6 characters from each key. Rather than trusting that, try the
-    # plausible prefixes and keep whichever actually matches the most model keys.
+    # The original code strips 6 characters from each key. Try a few prefixes and
+    # keep whichever matches the most keys.
     target = set(model.state_dict().keys())
     best = None
     for name, fn in (("as-is", lambda k: k),
@@ -123,7 +115,7 @@ def load_unitouch(ckpt_path: Path):
 
 @torch.no_grad()
 def sanity_check(model, ModalityType, paths):
-    """Random weights also 'work'. These checks distinguish loaded from not-loaded."""
+    """Sanity checks that the weights loaded (random weights still run fine)."""
     batch = torch.stack([PREPROCESS(Image.open(p).convert("RGB")) for p in paths[:24]])
     emb = model({ModalityType.TOUCH: batch})[ModalityType.TOUCH].numpy()
 
@@ -161,10 +153,9 @@ def embed_all(model, ModalityType, paths, batch_size, workers):
 @torch.no_grad()
 def embed_resumable(model, ModalityType, paths, batch_size, workers, buf, ndone,
                     cache, done_f, save_every=200):
-    """Embed from `ndone` onward, checkpointing so a kill loses at most one block.
+    """Embed rows from `ndone` onward, saving progress after each block.
 
-    A full pass is ~49 min at 2.1 img/s, which exceeds the harness background
-    limit, so progress is written to disk and the next invocation resumes.
+    A full pass takes ~49 min, so the run can be stopped and resumed.
     """
     loader = DataLoader(TouchFrames(paths[ndone:]), batch_size=batch_size,
                         shuffle=False, num_workers=workers)
@@ -196,11 +187,9 @@ def main() -> None:
                     help="embed only the first N rows (smoke test)")
     ap.add_argument("--index", type=Path, default=Path("../index.csv"))
     ap.add_argument("--frames-per-run", type=int, default=0,
-                    help="0 = use --like/rows.csv unchanged (the ORIGINAL behaviour, "
-                         "which takes the FIRST frame of each press - the weakest-contact "
-                         "moment). 1 = the run MIDPOINT, at peak contact, which is what "
-                         "common.select_rows picks and what the DINOv2 features use. "
-                         "k>1 = k evenly spaced frames, mean-pooled per press.")
+                    help="0: rows.csv as-is (first frame of each press); 1: middle "
+                         "frame, like the DINOv2 features; k>1: average of k "
+                         "evenly spaced frames")
     args = ap.parse_args()
 
     if not args.ckpt.exists():
@@ -268,8 +257,7 @@ def main() -> None:
         print(f"pooled to {touch.shape} over presses")
     np.save(args.out / "touch.npy", touch)
     if not args.limit:
-        # Carry across the aligned vision/labels/groups so the fused experiments and
-        # nested_cv.py work against this directory unchanged.
+        # copy vision/labels/groups so the other scripts can use this dir as-is
         for f in ("vision.npy", "labels.npy", "groups.npy", "rows.csv"):
             shutil.copy2(args.like / f, args.out / f)
 

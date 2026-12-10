@@ -1,15 +1,12 @@
-"""Step 1 - build the experiment index from Touch and Go's frame-level label file.
+"""Build index.csv from Touch and Go's label file.
 
-The label file is headerless CSV, one row per LABELED FRAME:
+label.txt has no header and one line per labelled frame:
 
     20220601_182052/0000000053.jpg,3
 
-Labels arrive in contiguous runs of consecutive frame indices; each run is a
-single press against one surface. Frames inside a run are near-duplicates, so
-this script reports counts at both granularities (frame-level and run-level)
-and emits a `run_id` column, letting Step 2 choose its unit of analysis.
-
-Label -1 is "Inconclusive" and is dropped: it is not a material class.
+Consecutive frames with the same label make up one press, so each row gets a
+`run_id`. Counts are printed per frame and per press. Label -1
+("Inconclusive") is dropped.
 
 Usage:
     python build_index.py --labels C:/datasets/touch_and_go/label.txt
@@ -31,7 +28,7 @@ CLASS_NAMES = {
 
 def load_labels(labels_path: Path) -> pd.DataFrame:
     df = pd.read_csv(labels_path, header=None, names=["rel_path", "label"])
-    # "20220601_182052/0000000053.jpg" -> session + integer frame index
+    # "20220601_182052/0000000053.jpg" -> session, frame number
     parts = df["rel_path"].str.split("/", n=1, expand=True)
     df["video_id"] = parts[0]
     df["frame_idx"] = parts[1].str.replace(".jpg", "", regex=False).astype(int)
@@ -39,10 +36,9 @@ def load_labels(labels_path: Path) -> pd.DataFrame:
 
 
 def assign_runs(df: pd.DataFrame) -> pd.DataFrame:
-    """Number contiguous (video_id, label) blocks of consecutive frames.
+    """Assign a run id to each block of consecutive same-label frames.
 
-    A new run starts whenever the session changes, the label changes, or the
-    frame index is not exactly one greater than the previous row's.
+    A new run starts when the session or label changes or a frame is skipped.
     """
     df = df.sort_values(["video_id", "frame_idx"]).reset_index(drop=True)
     new_session = df["video_id"] != df["video_id"].shift()

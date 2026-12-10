@@ -1,18 +1,10 @@
-"""Figure: the nested, session-grouped cross-validation protocol.
+"""Diagram of the nested, session-grouped cross-validation.
 
-A schematic, not a chart: it encodes set membership, not magnitude, so the only
-quantitative thing it carries is the relative width of each partition.
+Top: the outer loop, five folds over 124 sessions. Bottom: the inner four-way
+split of one outer training set. Only the first inner split is used, so five
+encoders are trained in total, not twenty.
 
-Two panels. The top shows the outer loop, five folds over 124 recording
-sessions, with a different fifth held out for test each time. The bottom expands
-one outer fold's training portion to show the inner four-way split, of which
-only the first pairing is used. That last detail is the one readers get wrong:
-nested cross-validation usually implies both loops are iterated, which would be
-twenty encoders, whereas this protocol trains five.
-
-Colours are categorical slots 1, 2, 3 in fixed order, validated for CVD
-separation against the chart surface. Every block carries a direct label, which
-is what licenses the aqua's sub-3:1 contrast against the surface.
+Every block is labelled directly, so the lower-contrast green is still readable.
 
 Usage:
     python fig_nested_cv.py --out ../results/fig_nested_cv.png
@@ -29,19 +21,19 @@ from matplotlib.patches import FancyBboxPatch
 SURFACE = "#fcfcfb"
 INK = "#0b0b0b"
 INK_2 = "#52514e"
-TRAIN = "#2a78d6"      # categorical slot 1
-VAL = "#eb6834"        # slot 2
-TEST = "#1baf7a"       # slot 3
+TRAIN = "#2a78d6"
+VAL = "#eb6834"
+TEST = "#1baf7a"
 UNUSED = "#d6d4cf"
 
 N_SESS = 124
 N_OUTER = 5
 N_INNER = 4
-GAP = 0.012            # surface gap between adjacent fills
+GAP = 0.012            # gap between neighbouring blocks
 
 
 def block(ax, x, y, w, h, color, label=None, text_color="#ffffff", fontsize=8):
-    """One rounded partition block with an optional direct label."""
+    """Draw one rounded block, optionally with a label."""
     ax.add_patch(FancyBboxPatch(
         (x + GAP / 2, y), max(w - GAP, 0.001), h,
         boxstyle="round,pad=0,rounding_size=0.012",
@@ -63,7 +55,7 @@ def main():
         gridspec_kw={"height_ratios": [1.3, 1.0], "hspace": 0.30})
     fig.patch.set_facecolor(SURFACE)
 
-    # ---------------- outer loop ----------------
+    # outer loop
     ax1.set_facecolor(SURFACE)
     row_h, pitch = 0.1, 0.155
     seg = 1.0 / N_OUTER
@@ -96,7 +88,7 @@ def main():
     ax1.set_xlim(-0.1, 1.2); ax1.set_ylim(1.0 - N_OUTER * pitch - 0.005, 1.135)
     ax1.axis("off")
 
-    # ---------------- inner split ----------------
+    # inner split
     ax2.set_facecolor(SURFACE)
     iseg = 1.0 / N_INNER
     irow_h, ipitch = 0.115, 0.17

@@ -1,20 +1,15 @@
-"""Learned fusion heads for vision + touch, as alternatives to concatenation.
+"""Fusion heads for vision + touch, to compare with plain concatenation.
 
-Concatenation cannot learn "trust touch more for this example" - it fits one fixed
-weight per dimension. These two heads can:
+Concatenation uses the same weights for every example. These can lean on one
+modality more for some examples:
 
-  GatedFusion       a sigmoid gate, computed from both modalities, mixes them
-                    per-dimension and per-example:  f = g*v + (1-g)*t.
-                    The direct test of adaptive modality reweighting.
+  GatedFusion      f = g*v + (1-g)*t, with a sigmoid gate g computed from both
+  CrossAttnFusion  vision and touch as two tokens in one attention block (a
+                   minimal version of what ViTaPEs and UniTouch do)
 
-  CrossAttnFusion   vision and touch become two tokens; a multi-head attention
-                    block lets each attend to the other before classification.
-                    This is the mechanism ViTaPEs and UniTouch use, reduced to
-                    the smallest form that still qualifies as cross-modal
-                    attention.
+Both are kept small because there are only ~4,900 training presses per fold.
 
-Both are deliberately small. With ~4,900 training presses per outer fold, a large
-fusion module would overfit long before it learned anything - the MLP already does.
+Also holds the torch MLP head and the shared training loop.
 """
 
 from __future__ import annotations
@@ -26,7 +21,7 @@ from sklearn.metrics import f1_score
 
 
 class GatedFusion(nn.Module):
-    """Per-dimension, per-example convex mix of the two modalities."""
+    """Mix vision and touch with a learned per-example, per-dimension gate."""
 
     def __init__(self, d_in: int, n_classes: int, d_hidden: int = 256,
                  dropout: float = 0.3):
@@ -46,12 +41,12 @@ class GatedFusion(nn.Module):
 
     @torch.no_grad()
     def gate_stats(self, x: torch.Tensor) -> float:
-        """Mean gate value: 1.0 = pure vision, 0.0 = pure touch."""
+        """Average gate (1 = all vision, 0 = all touch)."""
         return float(self.gate(x).mean())
 
 
 class CrossAttnFusion(nn.Module):
-    """Two tokens (vision, touch) through a multi-head attention block."""
+    """Vision and touch as two tokens through one attention block."""
 
     def __init__(self, d_in: int, n_classes: int, d_model: int = 128,
                  n_heads: int = 4, dropout: float = 0.3):
@@ -59,8 +54,7 @@ class CrossAttnFusion(nn.Module):
         self.d = d_in
         self.proj_v = nn.Linear(d_in, d_model)
         self.proj_t = nn.Linear(d_in, d_model)
-        # A learned per-modality embedding, so attention can tell the two tokens
-        # apart - without it the block is permutation-invariant over modalities.
+        # learned modality embedding so the two tokens can be told apart
         self.modality = nn.Parameter(torch.randn(2, d_model) * 0.02)
         self.attn = nn.MultiheadAttention(d_model, n_heads, dropout=dropout,
                                           batch_first=True)
@@ -83,7 +77,7 @@ class CrossAttnFusion(nn.Module):
 
     @torch.no_grad()
     def attention_weights(self, x: torch.Tensor) -> np.ndarray:
-        """(2,2) mean attention: rows = query modality, cols = attended-to."""
+        """Mean 2x2 attention map (rows: query, cols: key)."""
         v, t = x[:, :self.d], x[:, self.d:]
         tokens = torch.stack([self.proj_v(v), self.proj_t(t)], dim=1) + self.modality
         _, w = self.attn(tokens, tokens, tokens, need_weights=True,
@@ -95,12 +89,10 @@ def train_torch_head(model: nn.Module, Xtr, ytr, Xva=None, yva=None, *,
                      epochs: int = 200, lr: float = 1e-3, batch_size: int = 128,
                      patience: int = 15, weight_decay: float = 0.0,
                      class_weight=None, seed: int = 42):
-    """Adam training. Returns (model, best_val_f1, best_epoch).
+    """Train with Adam. Returns (model, best_val_f1, best_epoch).
 
-    With a validation set: early-stops on validation macro-F1 and restores the
-    best weights, reporting the epoch that won. With Xva=None: trains for exactly
-    `epochs` epochs and never looks at held-out data - used for the final refit on
-    the full outer-train fold, where the epoch budget comes from the inner CV.
+    With validation data it early-stops on macro-F1 and keeps the best weights.
+    With Xva=None it just trains for `epochs` epochs (used for the final refit).
     """
     torch.manual_seed(seed)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
@@ -112,7 +104,7 @@ def train_torch_head(model: nn.Module, Xtr, ytr, Xva=None, yva=None, *,
     ytr_t = torch.tensor(ytr, dtype=torch.long)
     Xva_t = None if Xva is None else torch.tensor(Xva, dtype=torch.float32)
 
-    if Xva is None:                       # fixed-budget refit, no validation
+    if Xva is None:                       # final refit
         for _ in range(epochs):
             model.train()
             perm = torch.randperm(len(Xtr_t))
@@ -158,13 +150,10 @@ def predict(model: nn.Module, X) -> np.ndarray:
 
 
 class MlpHead(nn.Module):
-    """256 -> 128 ReLU with dropout: the same MLP as before, in torch.
+    """256-128 ReLU MLP with dropout.
 
-    Moved off sklearn's MLPClassifier because that accepts neither class_weight
-    nor sample_weight, forcing balanced training to be done by duplicating rare
-    rows - which inflated the training set roughly fivefold and dominated runtime.
-    A weighted cross-entropy does the same job at no cost, and shares the early
-    stopping and epoch-budget logic with the fusion heads.
+    Written in torch because sklearn's MLPClassifier has no class weights, and
+    oversampling to fake them made training ~5x slower.
     """
 
     def __init__(self, d_in: int, n_classes: int, d_hidden: int = 256,

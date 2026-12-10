@@ -1,29 +1,14 @@
 """Multiple-instance learning over DINOv2 patch tokens.
 
-THE IDEA
---------
-Material identity is a texture property, and texture is statistically
-stationary: if a press is Gravel then essentially every 14x14 patch of that
-imprint is Gravel. The supervised pipeline throws that structure away -- it
-attaches one label to one pooled 768-d vector per press, so 3,672 training
-presses give 3,672 training examples against a 22M-parameter encoder, and we
-measure a 25 point train/validation gap.
+If a press is Gravel, pretty much every patch of the imprint is Gravel too.
+So instead of one label per press (3,672 training examples), each of the 256
+patches gets the press label (~940k examples), and the patch predictions are
+averaged back up per press.
 
-Treating each patch as its own labelled instance turns the same data into
-~940,000 training examples (3,672 x 256), and pooling the per-patch predictions
-back up to the press is a permutation-invariant aggregation -- the correct
-inductive bias for a stationary texture, where global self-attention over the
-whole imprint is modelling long-range structure that does not determine the
-answer.
-
-WHAT THIS DOES AND DOES NOT TEST
---------------------------------
-It runs on FROZEN DINOv2 features, so it is comparable to the frozen baseline
-(0.6222 +/- 0.0022, 3 seeds), not to the fine-tuned 0.6409. It isolates one
-thing: whether patch-level supervision plus pooling beats press-level
-supervision on the same representation. The `--mean-pool` control trains the
-identical head on mean-pooled patches, which separates "more training signal"
-from "better aggregation" -- without it a gain could be either.
+This uses frozen DINOv2 features, so compare it to the frozen baseline
+(0.6222 +/- 0.0022 over 3 seeds), not the fine-tuned 0.6409. --mean-pool
+trains the same head on the averaged patches, to tell whether any gain comes
+from the extra examples or from the pooling.
 
 Usage:
     python mil_patches.py --extract          # ~2 min on GPU, writes 1.2 GB
@@ -125,8 +110,7 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--train-batch", type=int, default=1024)
     ap.add_argument("--mean-pool", action="store_true",
-                    help="Control: same head on mean-pooled patches, i.e. "
-                         "press-level supervision on the same features")
+                    help="control: same head on mean-pooled patches")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--out", type=Path, default=Path("../results/mil.json"))
     args = ap.parse_args()
@@ -152,8 +136,7 @@ def main():
     for fold, (tr, te) in enumerate(cv.split(np.zeros(len(y)), y, groups)):
         if fold >= args.folds:
             break
-        # build the training matrix: either k patches per press (MIL) or the
-        # press mean (control)
+        # k patches per press, or the press mean for the control
         if args.mean_pool:
             Xtr = np.asarray(T[tr], dtype=np.float32).mean(1)
             ytr = y[tr]
@@ -185,7 +168,7 @@ def main():
                 tot += float(l.detach()) * len(idx)
             print(f"  ep {ep+1}/{args.epochs} loss {tot/n:.4f}", flush=True)
 
-        # score: average the per-patch probabilities over all 256 patches
+        # average the patch probabilities over all 256 patches
         head.eval()
         preds_mil, preds_mean = [], []
         with torch.no_grad():

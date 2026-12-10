@@ -1,29 +1,18 @@
-"""Frame-level linear probe, matching the protocol of the published comparison.
+"""Frame-level linear probe, set up like the published comparisons.
 
-WHY THIS EXISTS
----------------
-Our headline tactile-only number (81.85%) uses a tuned MLP over nine pooled
-frames per press. The figures it gets compared against -- VT CMC 54.7 through
-STT 67.77 -- come from Table 6 of the STT supplementary, which is captioned
-"Material Classification Linear Probing Accuracy" and evaluates one decision per
-FRAME on the original Touch-and-Go split. Two differences, a stronger readout and
-nine-frame pooling, both favour us. Quoting 81.85 against 67.77 therefore
-measures the readout as much as the encoder.
+Our 81.85% touch-only number uses an MLP over nine pooled frames. The numbers
+in STT's supplementary Table 6 (54.7 to 67.77) are linear probes scored per
+frame, so comparing directly flatters us. This script uses a single linear
+layer, one prediction per frame and no pooling.
 
-This script removes both advantages: a single linear layer (no hidden units, no
-hyperparameter search beyond regularisation strength chosen on training data),
-one prediction per frame, no pooling. It is the row of the comparison that is
-measured the same way on both sides.
+Two splits are reported:
+  random  frames split at random, like the official split (which Gungor et al.,
+          arXiv:2503.06860, showed leaks)
+  video   whole videos on one side or the other
 
-It reports two splits, labelled, because the field does not agree on one:
-  random     -- frames split at random, the character of the official split,
-                which Gungor et al. (arXiv:2503.06860) showed leaks: test frames
-                sit as few as 85 frames from training frames
-  video      -- whole videos assigned to one side, the construction both that
-                paper and STT's own Section 7 argue for
+Both the frozen and fine-tuned encoders are scored.
 
-Frozen and fine-tuned encoders are both scored, so the encoder effect is
-isolated at the same readout.
+Superseded by frame_probe_grouped.py for the fine-tuned encoder.
 
 Usage:
     python frame_linear_probe.py
@@ -42,7 +31,7 @@ from sklearn.preprocessing import StandardScaler
 
 from nested_cv import SEED
 
-# (label, [feature dirs]) -- each dir must carry touch_frames.npy + frame_run_ids.npy
+# (label, [feature dirs]); each dir needs touch_frames.npy and frame_run_ids.npy
 ENCODERS = [
     ("frozen DINOv2", ["../features_dinop9_patch", "../features_patch_bg"]),
     ("fine-tuned DINOv2", ["../features_ftf_patch", "../features_ftf_bg"]),
@@ -50,7 +39,7 @@ ENCODERS = [
 
 
 def load_frames(dirs):
-    """Per-frame features, with labels and video ids expanded from rows.csv."""
+    """Per-frame features, with labels and video ids taken from rows.csv."""
     X, blocks = [], []
     run_ids = None
     for d in dirs:
@@ -88,13 +77,11 @@ def probe(Xtr, ytr, Xte, yte, blocks, C):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default=None,
-                    help="Substring of an encoder label; runs just that one. The "
-                         "frozen result is already cached, so re-running it costs "
-                         "an hour for no new information.")
+                    help="only run encoders whose label contains this")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--eval-folds", type=int, default=1,
-                    help="Folds actually scored. One is enough on the random "
-                         "split, where measured fold std is under 0.01.")
+                    help="number of folds to score (fold std on the random "
+                         "split is under 0.01)")
     ap.add_argument("--out", type=Path,
                     default=Path("../results/frame_linear_probe.json"))
     args = ap.parse_args()
@@ -107,7 +94,7 @@ def main():
             print(f"{name}: per-frame features missing, skipping")
             continue
         X, y_raw, groups, blocks = load_frames(dirs)
-        # match touch_heads.py: drop classes present in fewer than two sessions
+        # drop classes seen in fewer than two sessions, as in touch_heads.py
         keep = np.array([len(np.unique(groups[y_raw == c])) >= 2 for c in y_raw])
         X, y_raw, groups = X[keep], y_raw[keep], groups[keep]
         cls = sorted(set(y_raw.tolist()))
@@ -126,7 +113,7 @@ def main():
             for fold, (tr, te) in enumerate(cv.split(np.zeros(len(y)), y, sg)):
                 if fold >= args.eval_folds:
                     break
-                # regularisation picked on a held-out slice of TRAIN only
+                # pick C on a held-out slice of train
                 sub = StratifiedGroupKFold(4, shuffle=True, random_state=SEED)
                 i_fit, i_val = next(sub.split(np.zeros(len(tr)), y[tr], sg[tr]))
                 best_C, best = 1.0, -1.0

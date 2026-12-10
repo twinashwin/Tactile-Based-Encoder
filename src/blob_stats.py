@@ -1,21 +1,13 @@
-"""Contact-blob size statistics per material: how many bumps, and how big.
+"""Count and size the contact blobs in each press.
 
-The idea this tests: a gel imprint is a field of contact patches, and materials
-should differ in the SIZE DISTRIBUTION of those patches. Sand should give many
-tiny ones; gravel a few large ones; fabric a fine regular weave. That is a
-physically meaningful descriptor, unlike any of DINOv2's 1,536 unnamed numbers.
+The guess was that materials differ in blob sizes: lots of tiny ones for sand,
+a few big ones for gravel, and so on. Each frame has its session reference
+(make_bg_refs.py) subtracted, is thresholded, and the connected blobs are
+measured.
 
-Method: subtract the session's non-contact reference (make_bg_refs.py) so only
-deformation remains, threshold at a robust multiple of the frame's own noise
-level, label connected components, and record each blob's area.
+Saves per-press blob statistics to an npz for plotting and as features.
 
-The threshold is per-frame and robust (median + k*MAD) rather than global,
-because sessions differ in gel wear and illumination. A global threshold would
-turn session nuisance into apparent material differences -- exactly the confound
-the grouped CV splits exist to catch.
-
-Writes a tidy npz of per-press blob statistics for plotting and for use as
-features.
+See segment_texture.py for the follow-up, which splits touching blobs.
 
 Usage:
     python blob_stats.py --per-class 60 --out ../results/blob_stats.npz
@@ -33,19 +25,15 @@ from common import CLASS_NAMES
 from nested_cv import EXCLUDE
 
 BG_REF_DIR = Path("C:/datasets/touch_and_go/bg_refs")
-MIN_BLOB = 4          # px; below this it is sensor noise, not a contact patch
+MIN_BLOB = 4          # px; smaller blobs are treated as noise
 
 
 def blob_areas(path: str, ref: np.ndarray, k: float = 3.0, absolute: float = 0.0):
-    """Areas of contact blobs in one frame. Returns (areas, threshold_used).
+    """Blob areas in one frame. Returns (areas, threshold used).
 
-    `absolute` thresholds the residual at a FIXED intensity, which is what you
-    want. A per-frame robust threshold (median + k*MAD) self-normalises: MAD
-    scales with the frame's own variability, so roughly the same fraction of
-    pixels crosses it no matter what was pressed. Measured that way every class
-    returned ~205 blobs and ~10% coverage -- the statistic had been normalised
-    away. Background subtraction has already removed the session's baseline, so a
-    fixed cut on the residual is both meaningful and comparable across sessions.
+    Use a fixed `absolute` threshold. The per-frame fallback (median + k*MAD)
+    adapts to each frame, so about the same fraction of pixels always passes it:
+    every class came out at ~205 blobs and ~10% coverage.
     """
     img = np.asarray(Image.open(path).convert("L"), dtype=np.float32)
     if ref is None or img.shape != ref.shape:
@@ -55,7 +43,7 @@ def blob_areas(path: str, ref: np.ndarray, k: float = 3.0, absolute: float = 0.0
         thr = absolute
     else:
         med = np.median(d)
-        mad = np.median(np.abs(d - med)) * 1.4826      # -> sd-equivalent
+        mad = np.median(np.abs(d - med)) * 1.4826      # scale MAD to a std
         thr = med + k * max(mad, 1e-3)
     mask = d > thr
     lab, n = ndimage.label(mask)
@@ -71,8 +59,8 @@ def main() -> None:
     ap.add_argument("--per-class", type=int, default=60)
     ap.add_argument("--k", type=float, default=3.0)
     ap.add_argument("--abs-threshold", type=float, default=25.0,
-                    help="fixed residual cut; 0 falls back to the per-frame MAD "
-                         "rule, which self-normalises and is not recommended")
+                    help="fixed residual threshold; 0 uses the per-frame MAD "
+                         "rule (not recommended)")
     ap.add_argument("--out", type=Path, default=Path("../results/blob_stats.npz"))
     args = ap.parse_args()
     rng = np.random.default_rng(42)

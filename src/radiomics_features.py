@@ -1,31 +1,21 @@
-"""Hand-crafted texture descriptors -- the "no image" model.
+"""Hand-crafted texture features (radiomics-style) instead of a neural encoder.
 
-Everything else in this project hands a neural network an image. This computes a
-short list of named, physically interpretable numbers instead, in the radiomics
-tradition (first-order statistics, GLCM, run-length, shape). The point is not to
-beat DINOv2 -- it will not -- but to establish how much of the signal is reachable
-without a learned encoder, and whether these numbers add anything when bolted
-onto one.
+These won't beat DINOv2. The point is to see how far simple, interpretable
+numbers get, and whether they add anything on top of the encoder features.
 
-FEATURE GROUPS
-  first-order   mean/sd/skew/kurtosis/percentiles/histogram entropy of the residual
-  GLCM          contrast, dissimilarity, homogeneity, ASM, energy, correlation and
-                entropy, averaged over 4 angles at 3 distances (13 px covers the
-                marker pitch, which matters -- see the caveat below)
-  run-length    short/long-run emphasis and run-percentage on a quantised image
-  spectral      radially-averaged power in 6 frequency bands (roughness by scale)
-  morphology    region count, coverage, area/volume quantiles, centroid spacing
-                (from segment_texture.py -- "closeness of dots to each other")
+Feature groups:
+  first-order  mean, sd, skew, kurtosis, percentiles, entropy of the residual
+  GLCM         contrast, homogeneity, energy, correlation, entropy etc., averaged
+               over 4 angles and 3 distances
+  run-length   short/long-run emphasis and run percentage
+  spectral     power in 6 radial frequency bands
+  morphology   region count, coverage, area/volume quantiles, spacing
+               (from segment_texture.py)
 
-CAVEAT THAT GOVERNS THE INTERPRETATION
-The GelSight gel carries ~99 PRINTED MARKER DOTS on a 58 px lattice. They move
-when the gel deforms, so subtracting a static reference leaves a ring at every
-marker rather than removing them. Any descriptor computed on the residual is
-therefore dominated by marker displacement, not by the material's own texture.
-That is a real tactile signal -- marker fields are how GelSight measures shear and
-normal force -- but it must not be reported as a texture measurement. Features are
-also computed with the markers masked out (--mask-markers) so the two can be
-separated.
+Caveat: the gel has ~99 printed marker dots, 58 px apart. They move when the
+gel deforms, so the background-subtracted residual is mostly marker rings, not
+material texture. Use --mask-markers to compute the features with the markers
+masked out.
 
 Usage:
     python radiomics_features.py --out ../features_radiomics
@@ -44,7 +34,7 @@ from common import CLASS_NAMES
 from segment_texture import BG_REF_DIR, nn_spacing, region_measures, segment
 
 LEVELS = 32
-DISTANCES = (1, 5, 13)          # 13 px straddles the 58 px marker pitch
+DISTANCES = (1, 5, 13)          # px
 ANGLES = (0.0, np.pi / 4, np.pi / 2, 3 * np.pi / 4)
 
 
@@ -73,7 +63,7 @@ def glcm_feats(q):
     for prop in ("contrast", "dissimilarity", "homogeneity", "ASM", "energy",
                  "correlation"):
         out.extend(graycoprops(g, prop).mean(axis=1).tolist())
-    # entropy is not in graycoprops; compute it per (distance, angle) and average
+    # graycoprops has no entropy, so compute it here
     with np.errstate(divide="ignore", invalid="ignore"):
         e = -(g * np.log2(np.where(g > 0, g, 1))).sum(axis=(0, 1))
     out.extend(e.mean(axis=1).tolist())
@@ -108,7 +98,7 @@ def radial_spectrum(d, bands=6):
 
 
 def marker_mask(ref, pct=12):
-    """Pixels that are dark in the UNDEFORMED gel = the printed markers."""
+    """Mask of the printed markers (dark pixels in the reference frame)."""
     m = ref < np.percentile(ref, pct)
     return ndimage.binary_dilation(m, np.ones((5, 5)))
 
@@ -181,7 +171,7 @@ def main():
             print(f"\r  {i:,}/{len(rows):,}", end="", flush=True)
     print()
 
-    # impute the few failures with the column median so downstream code is simple
+    # fill the few failures with the column median
     med = np.nanmedian(X, axis=0)
     bad = ~np.isfinite(X)
     X[bad] = np.take(med, np.where(bad)[1])

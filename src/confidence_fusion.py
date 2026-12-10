@@ -1,21 +1,14 @@
-"""Confidence-gated late fusion: turn vision down when vision is unsure.
+"""Late fusion that leans on touch when vision isn't confident.
 
-The proposal: score vision's confidence per example and, when it is low, fall back
-on the independent tactile prediction. This is decision-level fusion conditioned on
-uncertainty, as opposed to the feature-level gating already tested.
+This only works if vision's confidence actually predicts its mistakes, so that
+is checked first (AUROC).
 
-It rests on a premise that must be checked first, not assumed:
-    does vision's confidence actually predict vision's errors?
-If confidence carries no signal about correctness, no routing rule built on it can
-work, however sophisticated. That is measured here as an AUROC.
+Rules compared (all tuned on inner folds):
+  hard   use touch when vision confidence < threshold
+  soft   p = a*p_vision + (1-a)*p_touch, where a grows with vision confidence
+  fixed  p = (1-w)*p_vision + w*p_touch with a constant w
 
-Three rules are compared, all tuned on inner folds only:
-  hard    use touch when vision confidence < threshold
-  soft    p = a*p_vision + (1-a)*p_touch, with a rising with vision confidence
-  fixed   p = (1-w)*p_vision + w*p_touch, w constant  (the baseline already run)
-
-and against an ORACLE router that always picks the modality that happens to be
-correct - an upper bound no confidence rule can pass.
+Also reports an oracle that always picks whichever modality was right.
 
 Usage:
     python confidence_fusion.py --features ../features_dinop9 --out ../results
@@ -51,14 +44,14 @@ def probs(Xtr, ytr, Xte, n_classes):
 
 
 def blend_hard(pv, pt, conf, thr):
-    """Below threshold, hand the decision to touch entirely."""
+    """Use touch whenever vision confidence is below the threshold."""
     out = pv.copy()
     out[conf < thr] = pt[conf < thr]
     return out
 
 
 def blend_soft(pv, pt, conf, k):
-    """Weight rises with vision confidence; k sets how sharply."""
+    """Vision weight grows with its confidence; k controls how fast."""
     a = (conf ** k)[:, None]
     return a * pv + (1 - a) * pt
 
@@ -67,8 +60,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--features", type=Path, default=Path("../features_dinop9"))
     ap.add_argument("--touch-features", type=Path, default=None,
-                    help="Take touch.npy from here instead, so the upgraded touch "
-                         "encoder can be fused against the same vision features.")
+                    help="load touch.npy from this dir instead")
     ap.add_argument("--out", type=Path, default=Path("../results"))
     args = ap.parse_args()
     np.random.seed(SEED)
@@ -107,7 +99,7 @@ def main() -> None:
     outer = StratifiedGroupKFold(n_splits=OUTER_FOLDS, shuffle=True,
                                  random_state=SEED)
     for tr, te in outer.split(np.zeros(len(y)), y, groups):
-        # --- inner fold: choose threshold / sharpness / weight ---
+        # inner folds: choose threshold / sharpness / weight
         inner = StratifiedGroupKFold(n_splits=INNER_FOLDS, shuffle=True,
                                      random_state=SEED)
         ia, ib = next(inner.split(np.zeros(len(tr)), y[tr], groups[tr]))
@@ -122,7 +114,7 @@ def main() -> None:
         best_w = max(WS, key=lambda w: f1((1 - w) * pv_i + w * pt_i))
         picks.append({"thr": best_thr, "k": best_k, "w": best_w})
 
-        # --- outer fold: refit on all of train, apply chosen rule once ---
+        # outer fold: refit on all of train and apply the chosen rule
         Vtr, Vte = prep(V[tr], [V[te]])
         Ttr, Tte = prep(T[tr], [T[te]])
         pv, pt = probs(Vtr, y[tr], Vte, K), probs(Ttr, y[tr], Tte, K)
@@ -141,7 +133,7 @@ def main() -> None:
         vok = pv.argmax(1) == y[te]
         preds["oracle"][te] = np.where(vok, pv.argmax(1), pt.argmax(1))
 
-    # ---- does confidence predict vision errors at all? ----
+    # does confidence predict vision errors?
     v_wrong = (preds["vision"] != y).astype(int)
     auroc = roc_auc_score(v_wrong, -confs)
     print("PREMISE CHECK — is vision confidence informative about vision errors?")
